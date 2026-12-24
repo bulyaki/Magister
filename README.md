@@ -86,7 +86,7 @@ On Wayland, use a running [ScreenCast portal](https://flatpak.github.io/xdg-desk
 
 Run `python scripts/accuracy.py` with the vision environment and models configured to measure detector, localized OCR and labelled-button precision and recall. See [measurements and limitations](docs/Benchmarks.md) for the 512 and 640 pixel results.
 
-On a stock Wayland desktop, run `python3 scripts/verify_live.py portal_stop` to test revocation. Share only StudioDemo, wait for the message confirming capture and stop sharing in the desktop indicator. The next portal read should fail with `PORTAL_CLOSED` and retire the session, including its cache. Open a new session to request another grant.
+On a stock Wayland desktop, run `python3 scripts/verify_live.py portal_stop` to test revocation. Share only StudioDemo, wait for the message confirming capture and stop sharing in the desktop indicator. On Plasma 6.3, right-click the red dot in the system tray and choose **End**. The next portal read should fail with `PORTAL_CLOSED` and retire the session, including its cache. Open a new session to request another grant.
 
 On Linux and macOS, the CLI can use the installed ONNX Runtime C library directly. With the pinned runtime on Linux and at most four CPUs in the affinity mask, the detector uses one thread and limits large live inputs to a 512-pixel long edge. This can change inferred boxes and small-control recall. The full capture size and OCR path are unchanged. The Python runtime path remains available when the matching shared library is absent.
 

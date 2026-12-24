@@ -10,7 +10,9 @@ A 540 × 290 StudioDemo window passed stock Wayland capture, an identical refres
 
 The portal transform reports pixels per logical unit in the verified client crop. The fixture paints 16 random four-unit colour blocks. The worker checks both opposite corners at a common quarter-step scale and tolerates filtering on the outermost pixel of each block. Synthetic checks include padding, edge loss, mismatched tokens and a damaged opposite corner. No permission has been added for general application pixels.
 
-**KDE user revocation is still open.** The first KDE tray lacked a working watcher. Stopping just its backend left the main portal alive and cached reads succeeded until timeout. The worker now also monitors the desktop backend owner. On a second KDE grant the tray indicator was present, but no revocation was observed before timeout. The isolated Sway checks stopped the backend and the public portal separately. Both returned `PORTAL_CLOSED` on a cached read and then `SESSION_CLOSED` for cached changes, find, status and fresh snapshot. Neither is evidence of a KDE tray stop. The earlier GNOME user revocation remains a separate result.
+**KDE user revocation passed on the 150% desktop at `50e9203`.** After a fresh user grant, capture and replay, the user ended sharing through the red tray indicator while StudioDemo remained open. The next cached snapshot returned `PORTAL_CLOSED`. Cached changes, find, status and a forced fresh snapshot then returned `SESSION_CLOSED`. The retry used an extended wait for the human step. The earlier GNOME stop test is recorded below.
+
+Two earlier attempts exposed separate issues. The first KDE tray lacked a working status notifier watcher. Stopping just the backend left the public portal alive and cached reads continued. The worker now monitors the desktop backend owner too. The second attempt timed out before a user stop. Isolated Sway tests stopped the backend and public portal separately and passed the same cached and fresh rejection checks. Repeating backend loss specifically on KDE remains open.
 
 The new [accuracy measurements](docs/Benchmarks.md#independent-detector-and-ocr-checks) cover ten synthetic scenes and 264 controls at each of two detector resolutions on each OS. At 640 pixels the detector matched 240/264 controls on each platform, but correctly labelled button recall was only 49–55%. Mixed-size text at 1080p remains a major gap.
 
@@ -143,7 +145,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 
 ## Next implementation steps
 
-1. Verify KDE user revocation and backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
+1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
 2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Recover mixed-size captions without merging adjacent controls and test real application accuracy. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
