@@ -2,10 +2,10 @@ use anyhow::{Context, Result, bail, ensure};
 use magister::{SCHEMA, Snapshot, Store};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -43,7 +43,7 @@ fn install_bridge(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 
 pub struct Worker {
     child: Child,
-    rx: Receiver<Vec<u8>>,
+    rx: Receiver<Result<Vec<u8>>>,
     _dir: TempDir,
 }
 impl Drop for Worker {
@@ -84,6 +84,7 @@ impl Worker {
                 include_str!("../platform/linux_display.py"),
             ),
             ("linux_atspi", include_str!("../platform/linux_atspi.py")),
+            ("linux_ocr", include_str!("../platform/linux_ocr.py")),
             ("wayland", include_str!("../platform/wayland.py")),
             ("linux", include_str!("../platform/linux.py")),
         ] {
@@ -109,14 +110,21 @@ impl Worker {
         std::thread::spawn(move || {
             loop {
                 let mut buf = vec![];
-                if stream
+                let frame = stream
                     .by_ref()
                     .take(64 * 1024 * 1024)
-                    .read_until(b'\n', &mut buf)
-                    .is_err()
-                    || buf.last() != Some(&b'\n')
-                    || tx.send(buf).is_err()
-                {
+                    .read_until(b'\n', &mut buf);
+                match frame {
+                    Ok(0) => break,
+                    Ok(_) if buf.last() == Some(&b'\n') => {}
+                    _ => {
+                        // A partial/oversized frame is a protocol failure, not
+                        // a clean disconnect eligible for startup recovery.
+                        let _ = tx.send(Err(anyhow::anyhow!("INVALID_PROVIDER_RESPONSE")));
+                        break;
+                    }
+                }
+                if tx.send(Ok(buf)).is_err() {
                     break;
                 }
             }
@@ -127,8 +135,7 @@ impl Worker {
             _dir: dir,
         })
     }
-    pub fn request(&mut self, q: &Value) -> Result<Value> {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{q}")?;
+    fn deadline(q: &Value) -> Instant {
         // Allow a user to choose a portal source during initial session setup.
         let timeout = if cfg!(target_os = "linux")
             && std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -139,9 +146,29 @@ impl Worker {
         } else {
             15
         };
-        let Ok(line) = self.rx.recv_timeout(Duration::from_secs(timeout)) else {
-            let _ = self.child.kill();
-            bail!("PROVIDER_STOPPED_OR_TIMEOUT")
+        Instant::now() + Duration::from_secs(timeout)
+    }
+    pub fn request(&mut self, q: &Value) -> Result<Value> {
+        self.request_until(q, Self::deadline(q))
+    }
+    fn request_until(&mut self, q: &Value, deadline: Instant) -> Result<Value> {
+        ensure!(Instant::now() < deadline, "PROVIDER_TIMEOUT");
+        if let Err(e) = writeln!(self.child.stdin.as_mut().unwrap(), "{q}") {
+            if e.kind() == ErrorKind::BrokenPipe {
+                bail!("PROVIDER_STOPPED")
+            }
+            return Err(e.into());
+        }
+        let line = match self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(line) => line?,
+            Err(RecvTimeoutError::Disconnected) => bail!("PROVIDER_STOPPED"),
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = self.child.kill();
+                bail!("PROVIDER_TIMEOUT")
+            }
         };
         let response: Value = serde_json::from_slice(&line).context("INVALID_PROVIDER_RESPONSE")?;
         if let Some(code) = response["error"].as_str() {
@@ -149,6 +176,25 @@ impl Worker {
         }
         Ok(response)
     }
+}
+// Only the explicit Linux native grant is eligible. StudioDemo can request
+// portal consent and must never be restarted automatically. A live PID alone
+// cannot distinguish a replacement process from the original application.
+fn native_process(target: &Value) -> Option<(u32, u64)> {
+    let app = target.get("app")?.as_str()?;
+    if !cfg!(target_os = "linux")
+        || app == "StudioDemo"
+        || app != std::env::var("MAGISTER_APP").ok()?
+    {
+        return None;
+    }
+    let pid: u32 = std::env::var("MAGISTER_PID").ok()?.parse().ok()?;
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    // The command name can include whitespace, parentheses and non-UTF8.
+    // Field 3 follows the last ')', and field 22 is the process start tick.
+    let end = stat.iter().rposition(|&b| b == b')')?;
+    let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
+    Some((pid, fields.split_ascii_whitespace().nth(19)?.parse().ok()?))
 }
 pub struct Session {
     pub store: Store,
@@ -159,6 +205,7 @@ pub struct Session {
     pub times: Value,
     notifications: u64,
     traversal: Value,
+    startup_recovery: Option<String>,
 }
 fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Result<Snapshot> {
     ensure!(v.is_object(), "INVALID_PROVIDER_RESPONSE");
@@ -175,9 +222,34 @@ fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Resu
 impl Session {
     pub fn open(target: Value) -> Result<Self> {
         let start = Instant::now();
+        let process = native_process(&target);
         let mut worker = Worker::new()?;
         let live = target.get("app").is_some();
-        let mut r = worker.request(&target)?;
+        let mut startup_recovery = None;
+        let deadline = Worker::deadline(&target);
+        let mut r = match worker.request_until(&target, deadline) {
+            Ok(r) => r,
+            Err(e) => {
+                let reason = e.to_string();
+                let delay = Duration::from_millis(100);
+                if process.is_none()
+                    || !matches!(reason.as_str(), "PROVIDER_STOPPED" | "NATIVE_UNAVAILABLE")
+                    || Instant::now() + delay >= deadline
+                {
+                    return Err(e);
+                }
+                // AT-SPI may still be publishing the initial window. A failed
+                // worker cannot safely carry any state into the second read.
+                drop(worker);
+                std::thread::sleep(delay);
+                ensure!(native_process(&target) == process, "TARGET_CHANGED");
+                worker = Worker::new()?;
+                startup_recovery = Some(reason);
+                let r = worker.request_until(&target, deadline)?;
+                ensure!(native_process(&target) == process, "TARGET_CHANGED");
+                r
+            }
+        };
         let t = Instant::now();
         let s = decode(
             r["snapshot"].take(),
@@ -197,6 +269,7 @@ impl Session {
             seq: 0,
             notifications: 0,
             traversal: r["traversal"].take(),
+            startup_recovery,
             times,
         })
     }
@@ -254,10 +327,12 @@ impl Session {
     }
     pub fn status(&self) -> Result<Value> {
         let s = self.store.read()?;
-        Ok(
-            json!({"session":s.session,"rev":s.rev,"observedMs":s.observed_ms,"ageMs":self.start.elapsed().as_millis() as i64-s.observed_ms,
-            "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications,"traversal":self.traversal}),
-        )
+        let mut status = json!({"session":s.session,"rev":s.rev,"observedMs":s.observed_ms,"ageMs":self.start.elapsed().as_millis() as i64-s.observed_ms,
+            "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications,"traversal":self.traversal});
+        if let Some(reason) = &self.startup_recovery {
+            status["startupRecovery"] = reason.as_str().into();
+        }
+        Ok(status)
     }
 }
 pub fn granted_image(path: &str) -> Result<Value> {

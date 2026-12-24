@@ -3,7 +3,6 @@ from copy import deepcopy
 import hashlib
 import time
 from pathlib import Path
-import tesserocr as tess
 from PIL import Image
 
 from model_loader import MODELS, detector, ocr
@@ -29,6 +28,12 @@ def area(b):
     return b[2]*b[3]
 
 
+def owner(boxes, rect):
+    # The detector returns the smallest regions first.
+    threshold = .8*area(rect)
+    return next((n for n in boxes if overlap(n['box'], rect) >= threshold), None)
+
+
 def region(box, score, name=None):
     node = dict(role='region', box=list(box), sources=['vision'], confidence=round(score, 3),
                 inferred=['box', 'role', 'parent'], children=[])
@@ -37,6 +42,51 @@ def region(box, score, name=None):
         node['sources'].append('ocr')
         node['inferred'].append('name')
     return node
+
+
+def group_lines(image, rows, boxes):
+    """Infer short wrapped labels, retaining the exact OCR lines as children."""
+    if not any(row['name'][0].islower() for row in rows):
+        return rows
+    grouped = []
+    for row in sorted(rows, key=lambda n: n['box'][1]):
+        previous = grouped[-1] if grouped else None
+        if (not previous or not row['name'][0].islower() or not previous['name'][-1].isalnum()
+                or min(previous['confidence'], row['confidence']) < .5
+                or len(previous['name'])+1+len(row['name']) > 160
+                or len(previous['children']) >= 4):
+            grouped.append(row)
+            continue
+        last = previous['children'][-1] if previous['children'] else previous
+        x, y, w, h = last['box']
+        u, v, width, height = row['box']
+        gap = v-y-h
+        size = max(h, height)
+        aligned = min(abs(x-u), abs(x+w/2-u-width/2)) <= .35*size
+        if (not aligned or size > 256 or min(h, height) < .65*size or not 2 <= gap <= .75*size
+                or owner(boxes, last['box']) is not owner(boxes, row['box'])):
+            grouped.append(row)
+            continue
+        # Glyphs can extend beyond OCR bounds. Allow a few ink columns
+        # but require a continuous blank band and reject rules and borders.
+        strip = image.crop((min(x, u), y+h, max(x+w, u+width), v))
+        if any(hi-lo > 12 for lo, hi in strip.getextrema()):
+            from PIL import ImageChops
+            bg = Image.new('RGB', strip.size, strip.getpixel((0, gap//2)))
+            diff = ImageChops.difference(strip, bg).convert('L')
+            mask = diff.point([0]*13+[255]*243)
+            columns, bands = mask.getprojection()
+            if sum(columns) > .25*strip.width or bytes((gap+1)//2) not in bytes(bands):
+                grouped.append(row)
+                continue
+        left, top, span, _ = previous['box']
+        box = [min(left, u), top, max(left+span, u+width)-min(left, u), v+height-top]
+        label = region(box, min(.85, previous['confidence'], row['confidence']),
+                       previous['name']+' '+row['name'])
+        label['children'] = (previous['children'] or [previous])+[row]
+        grouped[-1] = label
+    # Keep the original detector assignment order if no lines were joined.
+    return grouped if len(grouped) < len(rows) else rows
 
 
 def enclosing_panel(gray, row):
@@ -288,6 +338,9 @@ class Engine:
         # for an in-memory screenshot.
         gray = image.convert('L')
         buf = gray.tobytes()
+        if hasattr(self.ocr, 'read_lines'):
+            return self.ocr.read_lines(buf, gray.width, gray.height, region)
+        import tesserocr as tess
         self.ocr.SetImageBytes(buf, gray.width, gray.height, 1, gray.width)
         self.ocr.Recognize()
         it = self.ocr.GetIterator()
@@ -312,7 +365,7 @@ class Engine:
         merged = {}
         panels = []
         previous = self.ocr.GetPageSegMode()
-        self.ocr.SetPageSegMode(tess.PSM.SINGLE_LINE)
+        self.ocr.SetPageSegMode(7)  # PSM_SINGLE_LINE in both Tesseract bindings
         try:
             for node in boxes[:64]:
                 if 'name' in node or node['children']:
@@ -427,13 +480,15 @@ class Engine:
         detected = time.perf_counter()
         nodes = []
         gray = None
+        rows = group_lines(image, rows, boxes)
         for row in rows:
             b = row['box']
-            container = next((n for n in boxes if overlap(n['box'], b) >= .8*area(b)), None)
+            container = owner(boxes, b)
             if container and 'name' not in container and area(container['box']) <= 12*area(b):
                 container.update(name=row['name'], role='button', sources=['vision', 'ocr'],
                                  confidence=min(container['confidence'], row['confidence']))
                 container['inferred'].append('name')
+                container['children'].extend(row['children'])
             elif container:
                 container['children'].append(row)
             else:

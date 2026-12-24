@@ -22,7 +22,14 @@ def foreground_inference():
     ctypes.CDLL(None).pthread_set_qos_class_self_np(0x19, 0)  # QOS_CLASS_USER_INITIATED
 
 
-def load_ocr():
+def load_ocr(single_linux=False):
+    if single_linux:
+        try:
+            from linux_ocr import OCR
+        except (ImportError, AttributeError, OSError):
+            pass  # Some wheels do not export the C ABI.
+        else:
+            return OCR()
     from model_loader import ocr
     return ocr()
 
@@ -49,10 +56,10 @@ def doctor():
     except Exception:
         result.update(native='unavailable')
     try:
-        import vision
+        import tesserocr
         import model_loader as models
         models.verified('eng.traineddata', models.ENG)
-        result['models']['ocr'] = vision.tess.tesseract_version().splitlines()[0]
+        result['models']['ocr'] = tesserocr.tesseract_version().splitlines()[0]
         if (models.MODELS/'nano.onnx').exists():
             import onnxruntime
             models.verified('nano.onnx', models.NANO)
@@ -146,7 +153,12 @@ class Session:
             else:
                 raise RuntimeError('TARGET_NOT_GRANTED')
             if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
-                if sys.platform == 'linux' and request.get('oneShot'):
+                # Xlib imports its transport dynamically while the loader
+                # threads resolve the installed model bindings. Finish the
+                # importlib bootstrap before any of those concurrent imports.
+                import importlib.util
+                single_linux = sys.platform == 'linux' and request.get('oneShot')
+                if single_linux:
                     # The CLI discards this process after one bounded tree.
                     # Avoid cyclic scans of the concurrently growing module
                     # dictionaries during imports. Reference counting stays on.
@@ -157,7 +169,7 @@ class Session:
                 from concurrent.futures import ThreadPoolExecutor
                 foreground = sys.platform == 'darwin' and request.get('oneShot')
                 pool = ThreadPoolExecutor(max_workers=2, initializer=foreground_inference if foreground else None)
-                self.loading = (pool.submit(load_ocr), pool.submit(load_detector), pool)
+                self.loading = (pool.submit(load_ocr, single_linux), pool.submit(load_detector), pool)
             if not self.target:
                 api = platform_api()
                 if sys.platform == 'linux' and request.get('oneShot'):

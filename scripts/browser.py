@@ -59,6 +59,8 @@ def inspect(browser, base):
     c = Client()
     try:
         opened = c.call('open', app='BrowserTest')
+        if 'startupRecovery' in opened:
+            print('Native startup recovered once after', opened['startupRecovery'], flush=True)
         sid = opened['session']
         before = c.call('snapshot', session=sid, refresh=True)
         nodes, _ = replay.index(before)

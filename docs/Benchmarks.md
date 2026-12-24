@@ -4,6 +4,26 @@
 
 ## Linux cold inspection under contention
 
+Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 3 large` with the release CLI and the vision environment configured. Each batch starts 30 fresh CLI processes against an existing 1200 × 720 window, followed by 100 forced refreshes after five warmups and ten settled edits. Three single-threaded CPU competitors run throughout. The four-vCPU Debian 13 ARM64 VM has 5 GiB of RAM. The CLI returned 7,862 bytes and the MCP snapshot 17,265 bytes. Coverage is partial. OCR uses the full logical raster and the native detector uses a 512-pixel long edge.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 323.76 / 744.26 / 1,233.42 | 4 | 12.47 / 17.87 | 163.82 / 197.64 |
+| 2 | 280.55 / 413.51 / 460.76 | 0 | 14.10 / 19.70 | 203.31 / 344.23 |
+| 3 | 300.56 / 420.96 / 480.57 | 0 | 13.03 / 17.47 | 171.66 / 266.92 |
+
+**All 90 returned snapshots, 86 below 500 ms.** Pooled cold p50 was 294.60 ms and p95 was 480.57 ms. The four slow launches took 585.33, 690.77, 744.26 and 1,233.42 ms. No launch incurred a guest major fault. The slowest recorded 1,067.39 ms of user CPU, 479.56 ms of system CPU across concurrent work and 233 involuntary switches. The host had about 22 GiB of swap in use. The data cannot distinguish all causes of slow execution inside a shared VM. The last two batches met the per-launch target, the first did not. All final batches are included.
+
+The Linux single-use worker resolves the Tesseract 5 C symbols from the installed tesserocr extension. It releases the interpreter lock while loading the shared object so the other threads can initialize capture and verify the detector. Missing symbols fall back to the Python binding. The new reader matched all raw line text, rectangles and confidence scores on ten independent synthetic scenes and a blank image. Both bindings produced identical ten-scene, mixed-size and multiline reports. These comparisons use the same model digests. No resident model, early partial response, priority change or threshold adjustment was used.
+
+### Development observations
+
+* A fresh baseline of `35317bd` measured 414.21 / 741.97 / 1,918.92 ms cold p50 / p95 / maximum with 11 misses in 30. The host load varied substantially between runs. The first C API build using the standard loader measured 318.48 / 457.33 / 508.64 ms across 90 starts, with one miss. One earlier comparison stopped on a provider error. An instrumented comparison then completed 20 launches per version, with one miss per version.
+* After overlapping library loading, two completed batches had 60/60 under 500 ms, maximum 412.34 ms. Two further batches with isolated sockets had 54/60 below target, maximum 608.37 ms. One additional batch in each series aborted during cold startup. Failed batches are excluded from latency percentiles and recorded here as failures.
+* A concurrent session reported a fatal AT-SPI bus connection error. Independent D-Bus sessions shared the same runtime socket path. The new X11 runner gives each launcher a separate directory. Another failure reproduced with a private socket. The traceback showed a missing `sys` global inside the import bootstrap while Xlib selected its transport. The worker now initializes `importlib.util` before starting model threads. All 160 traced starts after this change completed. The trace run used a diagnostic interpreter wrapper and is excluded from benchmark timing.
+
+### Earlier Linux measurements at 35317bd
+
 Debian 13 ARM64, four vCPUs, 5 GiB RAM, X11 under Xvfb. Each `python scripts/bench.py --load 3 large` batch kept three independent CPU competitors alive. The 1200 × 720 client, full-resolution OCR, 512-pixel live detector, 7,862-byte CLI result and 17,265-byte MCP response stayed the same. Each row covers 30 new CLI processes, 100 forced unchanged refreshes after five warmups and 10 edits after settling.
 
 | Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
@@ -89,7 +109,15 @@ The controlled browser page contains 64 channel buttons, a persistent selection 
 
 On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bus. It needs Mousepad, Zenity, D-Bus, Xvfb, xauth and the X11 vision environment. It captures only a named XComposite pixmap for each disposable child after checking the window PID. It passes private temporary images to `inspect-image` and removes them on exit. Production live pixel grants are unchanged.
 
-**26/28 exact single-line matches, zero duplicate expected labels.** At both 1× and 2×, Mousepad matched 8/8 document lines. Zenity matched 2/3 labels at its default width and 3/3 with `--width=480`. In both narrow dialogs the heading appeared as separate aligned “Check” and “preview” lines. The scorer records the wrap and still counts it as an exact-match miss. Unlabelled chrome is excluded. A diagnostic run also read a dialog icon as “@” and split the title. Full-window precision and multiline grouping remain open.
+**28/28 exact caption matches, zero duplicate expected labels.** Mousepad matched 8/8 document lines and both Zenity layouts matched 3/3 labels at each scale. At `35317bd`, the two narrow headings were split into separate “Check” and “preview” nodes, giving 26/28 exact matches. The new grouping emits “Check preview” with both line nodes and their original boxes beneath it. These results exclude other window chrome. A prior diagnostic observed a dialog icon read as “@” and a split title. Whole-window precision remains unknown.
+
+The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
+
+### Linux Chromium startup recovery
+
+Five ordinary launches and two controlled startup faults each used a fresh profile in a private X11 session. For one fault the first worker read the open request and exited without a reply. For the other it returned `NATIVE_UNAVAILABLE`. Each replacement worker opened the original browser and reported the corresponding recovery reason. All seven runs scored 66/66 on both reads with stable identities and a successful renderer edit. macOS Metal and Windows D3D11 also passed the same control and edit checks. This validates recovery from the observed failure class. The earlier intermittent exit has no confirmed underlying cause.
+
+Run `cargo test --release --locked --test contract native_startup_recovery_is_bounded` on Linux to exercise both recoverable cases, persistent exit, denial, truncated data and exclusion of StudioDemo. A separate 20-second sleeping provider returned `PROVIDER_TIMEOUT` after 15.014 seconds on Mac. No retry is made on an expired deadline. The Linux retry waits 100 ms, verifies process identity and shares the original deadline. Healthy sessions are never reopened by this mechanism.
 
 ## Previous large canvas under three CPU competitors at b02d703
 

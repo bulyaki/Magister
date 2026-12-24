@@ -213,3 +213,69 @@ fn limits_secrets_and_retirement() {
     d.from = 42;
     assert_eq!(s.apply(&d).unwrap_err().to_string(), "REUSED_ID");
 }
+
+#[cfg(unix)]
+#[test]
+fn native_startup_recovery_is_bounded() {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let provider = dir.path().join("provider");
+    let attempts = dir.path().join("attempts");
+    let response = dir.path().join("response");
+    fs::write(&response, format!("{}\n", json!({"snapshot":example(1)}))).unwrap();
+    fs::write(
+        &provider,
+        r#"#!/bin/sh
+read -r request || exit 1
+printf x >> "$ATTEMPTS"
+case "$FAILURE" in
+    stopped) exit 1 ;;
+    truncated) printf '{"snapshot":'; exit 1 ;;
+    denied) echo '{"error":"TARGET_NOT_GRANTED"}'; exit ;;
+esac
+if [ "$(cat "$ATTEMPTS")" = x ]; then
+    if [ "$FAILURE" = unavailable ]; then echo '{"error":"NATIVE_UNAVAILABLE"}'; fi
+    exit 1
+fi
+cat "$RESPONSE"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |app: &str, failure: &str, count: usize| {
+        fs::write(&attempts, "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_magister"))
+            .args(["snapshot", "--app", app])
+            .env("MAGISTER_PYTHON", &provider)
+            .env("MAGISTER_APP", app)
+            .env("MAGISTER_PID", std::process::id().to_string())
+            .env("ATTEMPTS", &attempts)
+            .env("RESPONSE", &response)
+            .env("FAILURE", failure)
+            .output()
+            .unwrap();
+        assert_eq!(
+            fs::read(&attempts).unwrap().len(),
+            count,
+            "{failure}: {out:?}"
+        );
+        if out.status.success() {
+            let snapshot: Snapshot = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(snapshot.rev, 1);
+            Value::Null
+        } else {
+            assert!(out.stdout.is_empty());
+            serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].clone()
+        }
+    };
+    assert_eq!(run("StudioDemo", "stopped", 1), "PROVIDER_STOPPED");
+    assert_eq!(run("App", "truncated", 1), "INVALID_PROVIDER_RESPONSE");
+    assert_eq!(run("App", "denied", 1), "TARGET_NOT_GRANTED");
+    if cfg!(target_os = "linux") {
+        assert_eq!(run("App", "disconnect", 2), Value::Null);
+        assert_eq!(run("App", "unavailable", 2), Value::Null);
+        assert_eq!(run("App", "stopped", 2), "PROVIDER_STOPPED");
+    } else {
+        assert_eq!(run("App", "stopped", 1), "PROVIDER_STOPPED");
+    }
+}

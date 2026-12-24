@@ -80,7 +80,11 @@ Live pixel inspection is limited to the isolated StudioDemo fixture. Its private
 
 With both models installed, run `python scripts/exercise.py complex` to check a live chart, its labels and an edit. Use `large` on a desktop with room for a 1200 × 720 client. The larger test checks 24 labels, then 25 after the edit. Each forced refresh captures new pixels. The worker can reuse model results when the full raster, dimensions, mode and scale match its previous read.
 
+For headless Linux tests, run `bash scripts/x11-session.sh python3 scripts/bench.py --load 3 large` or `bash scripts/x11-session.sh python scripts/browser.py` with the vision environment configured. The wrapper needs Xvfb, xauth and dbus-run-session. It creates a private runtime directory before starting the bus so concurrent AT-SPI launchers cannot share a socket.
+
 On Linux X11, `python3 scripts/verify_live.py canvas_cli` checks a cold StudioDemo snapshot before and after an edit. Each must contain both a native AT-SPI window and visual labels. The disposable canvas worker uses libatspi directly when available. Persistent and Wayland sessions still require PyGObject.
+
+For an explicitly granted Linux native application, an early worker disconnect or an unavailable AT-SPI target can trigger one fresh worker during open. Magister checks the PID and process start time around the retry. The original 15-second deadline still applies. MCP reports the reason in `startupRecovery` on a recovered session. Denied access, malformed responses, timeouts, open sessions, image imports and StudioDemo portal requests do not enter this retry path.
 
 To check a physical Linux GPU, run `python3 scripts/browser.py --gpu` from an active graphical session with Chromium installed. Set `MAGISTER_BROWSER` for a different Chromium executable. This test uses a temporary browser profile, WebGL2 framebuffer readback and an AT-SPI edit. It requires a matching bound Intel, AMD or NVIDIA PCI display driver. Software rendering, virtual renderers and systems without that PCI evidence do not qualify. This checks browser rendering and accessibility. Inference uses the CPU.
 
@@ -94,7 +98,9 @@ For [real application checks](docs/Benchmarks.md#real-application-accuracy), use
 
 On a stock Wayland desktop, run `python3 scripts/verify_live.py portal_stop` to test revocation. Share only StudioDemo, wait for the message confirming capture and stop sharing in the desktop indicator. On Plasma 6.3, right-click the red dot in the system tray and choose **End**. The next portal read should fail with `PORTAL_CLOSED` and retire the session, including its cache. Open a new session to request another grant.
 
-On Linux and macOS, the CLI can use the installed ONNX Runtime C library directly. With the pinned runtime on Linux and at most four CPUs in the affinity mask, the detector uses one thread and limits large live inputs to a 512-pixel long edge. This can change inferred boxes and small-control recall. The full capture size and OCR path are unchanged. The Python runtime path remains available when the matching shared library is absent.
+On Linux and macOS, the CLI can use the installed ONNX Runtime C library directly. With the pinned runtime on Linux and at most four CPUs in the affinity mask, the detector uses one thread and limits large live inputs to a 512-pixel long edge. This can change inferred boxes and small-control recall. The detector resize leaves OCR at the original logical resolution. The Python runtime path remains available when the matching shared library is absent.
+
+On Linux, single-use canvas inspection can initialize the Tesseract 5 C API from the installed tesserocr extension while the capture thread imports Pillow. Wheels that hide the C symbols use the regular Python binding. Both paths verify the same English model. OCR can group up to four aligned lines into a single inferred caption while preserving the line text and boxes as children. It rejects joins across visible separators. Ambiguous continuations can remain split.
 
 ## MCP over stdio
 

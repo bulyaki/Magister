@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
+import tesserocr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'platform'))
 import model_loader
@@ -198,6 +199,31 @@ def static_mixed(session):
     return results
 
 
+def multiline(session):
+    """Two wrapped labels and two independent labels separated by a rule."""
+    engine = vision.Engine()
+    engine.session = session
+    results = {}
+    for scale in (1, 2):
+        image = Image.new('RGB', (480*scale, 320*scale), '#f4f6fa')
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.truetype(FONT, 20*scale)
+        for y, first, second in ((30, 'Render', 'preview'), (123, 'Export', 'selection'),
+                                 (216, 'Project', 'settings')):
+            for top, text in ((y, first), (y+23, second)):
+                draw.text((50*scale, top*scale), text, font=font, fill='#182541', anchor='lt')
+        draw.line((30*scale, 143*scale, 200*scale, 143*scale), fill='#7888a5', width=scale)
+        tree, _ = engine.inspect(image, cache=False)
+        labels = [n for n in walk(tree) if 'ocr' in n['sources']]
+        names = Counter(n['name'] for n in labels)
+        groups = [n['name'] for n in labels
+                  if n['name'] == ' '.join(c.get('name', '') for c in n['children'])]
+        results[scale] = dict(matched=sum(groups.count(s) == 1 for s in ('Render preview', 'Project settings')),
+                              acrossRule=names['Export selection'],
+                              separate=sum(names[s] == 1 for s in ('Export', 'selection')))
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bridge', type=Path, help='trusted release detector.so on macOS or Linux')
@@ -212,13 +238,16 @@ def main():
     if session is None:
         raise SystemExit('Aether v6 Nano is required')
     report = dict(platform=sys.platform, font=Path(FONT).name,
-                  runtime=version('onnxruntime'), tesseract=vision.tess.tesseract_version().splitlines()[0],
+                  runtime=version('onnxruntime'), tesseract=tesserocr.tesseract_version().splitlines()[0],
                   backend='native' if hasattr(session, 'predict') else 'python',
                   detector='IoU >= 0.5', ocr='exact caption and predicted centre inside control',
                   button='inferred button with exact caption and IoU >= 0.5',
                   staticMixedOCR=static_mixed(session),
+                  multilineOCR=multiline(session),
                   results={edge: evaluate(session, edge) for edge in (512, 640)})
     print(json.dumps(report, indent=2))
+    for scale, score in report['multilineOCR'].items():
+        assert score['matched'] == 2 and score['separate'] == 2 and not score['acrossRule'], (scale, score)
     for theme, score in report['staticMixedOCR'].items():
         assert score['recall'] >= 2/3 and score['precision'] >= .8, (theme, score)
     for result in report['results'].values():
