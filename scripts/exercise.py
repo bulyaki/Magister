@@ -134,6 +134,17 @@ def images(dest):
         assert len(hits) == 1 and abs(hits[0]['box'][0]-x)<80 and abs(hits[0]['box'][1]-y)<60, result
         assert result['origin']=='image' and sum(result['capabilities'].values())==1
         print(ext,label,hits[0]['box'],flush=True)
+        if ext == 'png':
+            # Exercise both live routing decisions on an independent drawing.
+            sys.path.insert(0, 'platform')
+            import vision
+            engine = vision.Engine()
+            rows, _ = engine.inspect(image, adaptive=True)
+            assert engine.method == 'flat_panels' and rows[0]['name'] == label
+            assert engine.session is None and rows[0]['box'] == [x, y, 421, 96]
+            draw.rectangle((18, 500, 66, 549), fill='blue')
+            engine.inspect(image, adaptive=True)
+            assert engine.method == ('onnx' if (vision.MODELS/'nano.onnx').exists() else 'geometry_only')
 
 
 if __name__=='__main__':

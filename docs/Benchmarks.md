@@ -2,7 +2,27 @@
 
 24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These are local measurements, not service guarantees.
 
-## Cold launch
+## Canvas and subtree milestone
+
+| Desktop | Canvas pixels | Cold p50 / p95 / p99 ms | Fresh MCP p50 / p95 ms | Native cold p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Apple M4 Pro, macOS 26.7 ARM64, ScreenCaptureKit | 1080 × 580 | 287.89 / 307.42 / 308.46 | 139.32 / 154.87 | 186.16 |
+| Ryzen 9 9950X, Windows x64, PrintWindow | 540 × 290 | 219.62 / 252.25 / 261.15 | 30.96 / 32.56 | 189.49 |
+| Debian 13 ARM64 VM, Xvfb and XComposite | 540 × 290 | 144.64 / 250.91 / 407.15 | 13.31 / 27.79 | 78.48 |
+
+All 90 cold canvas launches in the final run returned live capture, OCR evidence and Export in under 500 ms. Each launch created a new process and worker. The desktop, app and OS caches were already running. A development run on the Mac recorded 350.98 ms p95 with a 953.88 ms maximum. The target is a percentile for this workload. First launch after installation and arbitrary desktops can take longer.
+
+The worker now starts verified English OCR while the native query runs. On flat surfaces it checks that the background and inferred panels explain all RGB pixels outside OCR glyph bounds within four levels per channel. These nodes carry inferred fields and capped confidence. Remaining unexplained pixels trigger detector inference when weights are installed. An independent image test adds an unlabeled shape to verify that routing decision. The measured canvas used the flat path. The Linux guest had the English model only. The Mac and Windows hosts also exercised ONNX on imported images. The benchmark rejects offscreen fixture renders.
+
+macOS 26 uses window-scoped SDR screenshots and overlaps window discovery with AX. The macOS 14–15 capture path was retained and has no new timing here. Windows uses a direct GDI bitmap. Neither path captures a display crop. [Progress](../PROGRESS.md) records the separate subtree and display checks.
+
+Reproduce with `python scripts/bench.py canvas native`. Fresh timings cover 100 forced MCP snapshots after five warmups. The release checks also exercised 100 forced native reads per host. Their p95 values were 6.49 ms on Mac, 12.12 ms on Windows and 6.67 ms on Linux X11.
+
+## Earlier native milestone at 2d857ae
+
+The following tables retain the previous baseline. Canvas resolution, capture API and inference path changed between milestones.
+
+### Cold launch
 
 | Provider and host | Prior p50 / p95 ms | Current p50 / p95 ms | Current p99 ms | Bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -14,9 +34,9 @@
 
 The native p95 fell by 45% on Mac and 62% on Windows. Both before and after runs used accessibility-approved desktop sessions. The Mac baseline was polling. The final run also subscribed to events. Linux used a four-vCPU ARM64 virtual machine with 5 GiB RAM. No earlier Linux baseline exists. All four native paths were faster than the 500 ms p95 budget even including startup.
 
-Canvas latency still exceeds 500 ms. The native budget assumes a ready worker and excludes pixel interpretation. The Mac bridge and overlapping model load improved cold canvas p95 by 53% in this comparison. Startup varies with machine load and first-time library validation. A second optimized run measured 1,217 ms p95 for the canvas. Development builds could reuse the compiled macOS bridge on the same filesystem. Standalone extraction and first installation may be slower.
+Canvas latency exceeded 500 ms in this earlier run. The native budget assumes a ready worker and excludes pixel interpretation. The Mac bridge and overlapping model load improved cold canvas p95 by 53% in this comparison. Startup varies with machine load and first-time library validation. A second optimized run measured 1,217 ms p95 for the canvas. Development builds could reuse the compiled macOS bridge on the same filesystem. Standalone extraction and first installation may be slower.
 
-## Forced fresh reads
+### Forced fresh reads
 
 100 timed requests after five warmups, from MCP client send through the final response byte. The inspector refreshes the provider each time. Earlier measurements that coalesced reads during the polling interval are excluded.
 

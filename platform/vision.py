@@ -3,9 +3,8 @@ import hashlib
 import os
 import time
 from pathlib import Path
-import numpy as np
 import tesserocr as tess
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 MODELS = Path(os.environ.get('MAGISTER_MODELS', 'models'))
 NANO = '572a31466a8cb8ea4199c6bebc9a03c2b1af6939af9621a60be4ff71ccfb264e'
@@ -76,12 +75,41 @@ def enclosing_panel(gray, row):
     return None
 
 
+def flat_panels(image, rows):
+    """Accept a cheap segmentation only when it explains the entire RGB frame."""
+    if not rows or len(rows) > 64 or image.width*image.height > 4000000:
+        return None
+    gray = image.convert('L')
+    background = Image.new('RGB', image.size, image.getpixel((0, 0)))
+    panels = []
+    for row in rows:
+        box = enclosing_panel(gray, row['box'])
+        if not box or any(overlap(box, other) for other in panels):
+            return None
+        panels.append(box)
+        x, y, w, h = box
+        background.paste(image.getpixel((x, y)), (x, y, x+w, y+h))
+        # Ignore only the glyphs plus their antialiasing fringe. An extra
+        # icon, border or unlabeled region requires the full detector.
+        a, b, c, d = row['box']
+        text = (max(a-2, x), max(b-2, y), min(a+c+2, x+w), min(b+d+2, y+h))
+        background.paste(image.crop(text), text)
+    if any(hi > 4 for _, hi in ImageChops.difference(image, background).getextrema()):
+        return None
+    for row, box in zip(rows, panels):
+        row.update(box=box, role='button', confidence=min(.5, row['confidence']))
+    return rows
+
+
 class Engine:
     def __init__(self):
         verified('eng.traineddata', ENG)
         self.ocr = tess.PyTessBaseAPI(path=str(MODELS), lang='eng', psm=tess.PSM.SPARSE_TEXT)
         self.session = None
-        if (MODELS/'nano.onnx').exists():
+        self.method = None
+
+    def detect(self, image):
+        if self.session is None and (MODELS/'nano.onnx').exists():
             import onnxruntime as ort
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = 4
@@ -89,9 +117,9 @@ class Engine:
             self.session = ort.InferenceSession(str(verified('nano.onnx', NANO)), opts,
                                                 providers=['CPUExecutionProvider'])
 
-    def detect(self, image):
         if not self.session:
             return []
+        import numpy as np
         width, height = image.size
         scale = 640/max(image.size)
         w, h = [max(1, round(v*scale)) for v in image.size]
@@ -136,15 +164,21 @@ class Engine:
         self.ocr.Clear()
         return rows
 
-    def inspect(self, image):
+    def inspect(self, image, *, adaptive=False):
         start = time.perf_counter()
-        boxes = self.detect(image)
-        detected = time.perf_counter()
         rows = self.text(image)
         if not rows:
             # Flatten pale control backgrounds that Tesseract treats as graphics.
             rows = self.text(image.convert('L').point(lambda v: v if v < 190 else 255))
         read = time.perf_counter()
+        simple = flat_panels(image, rows) if adaptive else None
+        if simple:
+            self.method = 'flat_panels'
+            return simple, dict(detection=0, ocr=(read-start)*1000,
+                                grouping=(time.perf_counter()-read)*1000)
+        boxes = self.detect(image)
+        self.method = 'onnx' if self.session else 'geometry_only'
+        detected = time.perf_counter()
         nodes = []
         gray = None
         for row in rows:
@@ -170,5 +204,5 @@ class Engine:
             (parent['children'] if parent else nodes).append(n)
         # Reading order by horizontal band, then by left edge.
         nodes.sort(key=lambda n: (n['box'][1]//12, n['box'][0]))
-        return nodes, dict(detection=(detected-start)*1000, ocr=(read-detected)*1000,
-                           grouping=(time.perf_counter()-read)*1000)
+        return nodes, dict(detection=(detected-read)*1000, ocr=(read-start)*1000,
+                           grouping=(time.perf_counter()-detected)*1000)

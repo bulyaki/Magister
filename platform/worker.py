@@ -1,6 +1,7 @@
 """One isolated, bounded, read-only provider per session. JSON Lines over private pipes."""
 import collections
 from math import dist
+from geometry import clip
 import json
 import os
 import sys
@@ -76,7 +77,7 @@ class Session:
         self.target = self.info = self.engine = self.last = None
         self.ids = {}
         self.counter = 0
-        self.poll = 0
+        self.poll = self.full = 0
         self.visual = {}
         self.loading = None
 
@@ -122,6 +123,13 @@ class Session:
                 info = dict(pid=int(os.environ['MAGISTER_PID']), mode='native', sequence=1)
             else:
                 raise RuntimeError('TARGET_NOT_GRANTED')
+            if not self.target:
+                self.target = platform_api().Target(info)
+                self.info = info
+            elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode')) or info['sequence'] < self.info['sequence']:
+                raise RuntimeError('TARGET_CHANGED')
+            if hasattr(self.target, 'set_scale'):
+                self.target.set_scale(info.get('scale'))
             if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
                 # Only warm vision for the explicitly granted custom surface.
                 # Loading receives no frames. The main thread owns all later reads.
@@ -129,18 +137,22 @@ class Session:
                 pool = ThreadPoolExecutor(max_workers=1)
                 self.loading = pool.submit(load_engine)
                 pool.shutdown(wait=False)
-            if not self.target:
-                self.target = platform_api().Target(info)
-            elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode')) or info['sequence'] < self.info['sequence']:
-                raise RuntimeError('TARGET_CHANGED')
+            dirty = False
             if self.last and hasattr(self.target, 'pump'):
                 dirty = self.target.pump()
                 if (not request.get('fresh') and info == self.info and not dirty
                         and clock()-self.poll < .2):
                     return dict(unchanged=True, notifications=self.target.notifications)
-            self.poll = clock()
             t = clock()
-            native, problems = self.target.native()
+            # Events are hints. Forced refreshes and a periodic full traversal
+            # bound staleness even under a continuous stream of partial updates.
+            partial = bool(dirty and not request.get('fresh') and t-self.full < 1
+                           and info['mode'] == 'native' and self.info == info)
+            last_full = self.full
+            self.poll = self.full = 0  # a failed observation must never enable reuse
+            native, problems = self.target.native(partial)
+            if not self.target.traversal.get('reused'):
+                last_full = t
             times['native'] = (clock()-t)*1000
             transform = getattr(self.target, 'transform', {})
             issues += problems
@@ -181,13 +193,13 @@ class Session:
             if not self.engine:
                 self.engine = self.loading.result() if self.loading else load_engine()
                 self.loading = None
-            if not self.engine.session:
-                issues.append('geometry_only')
-            nodes, metrics = self.engine.inspect(image)
+            nodes, metrics = self.engine.inspect(image, adaptive=fixture)
+            if self.engine.method != 'onnx':
+                issues.append(self.engine.method)
             times.update(metrics)
             dest = native[0] if native else root
             known = list(walk(dest['children']))
-            previous = self.visual
+            previous = self.visual if transform == getattr(self, 'transform', None) else {}
             self.visual = {}
             labels = collections.Counter(n.get('name') for n in nodes)
             for n in nodes:
@@ -229,11 +241,9 @@ class Session:
             for n in walk([top]):
                 box = n.pop('box', None)
                 if box and rect:
-                    x, y, w, h = map(round, box)
-                    r, b = min(width,x+w), min(height,y+h)
-                    x, y = max(0,x), max(0,y)
-                    if r > x and b > y:
-                        n.update(box=[x,y,r-x,b-y], space=f'p{i}')
+                    clipped = clip(box, width, height)
+                    if clipped:
+                        n.update(box=clipped, space=f'p{i}')
                     else:
                         issues.append('bounds_unavailable')
         sanitize(root)
@@ -246,10 +256,13 @@ class Session:
                                       pointer=False, keyboard=False, record=False))
         times['provider'] = (clock()-start)*1000
         notifications = getattr(self.target, 'notifications', 0)
+        traversal = getattr(self.target, 'traversal', None)
+        if info:
+            self.poll, self.full = start, last_full
         if snap == self.last and transform == getattr(self, 'transform', None):
-            return dict(unchanged=True, timings=times, notifications=notifications)
+            return dict(unchanged=True, timings=times, notifications=notifications, traversal=traversal)
         self.last, self.transform = snap, transform
-        return dict(snapshot=snap, transform=transform, timings=times, notifications=notifications)
+        return dict(snapshot=snap, transform=transform, timings=times, notifications=notifications, traversal=traversal)
 
 
 if __name__ == '__main__':

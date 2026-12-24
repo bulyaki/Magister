@@ -1,0 +1,203 @@
+"""Scoped live acceptance checks. Only launch disposable applications."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from client import Client
+from exercise import fixture, locate, transition, replay
+
+
+def wait_for(predicate):
+    for _ in range(150):
+        if predicate():
+            return
+        time.sleep(.04)
+    raise TimeoutError('application did not settle')
+
+
+def branch():
+    with fixture('native') as base:
+        transition(base)
+        c = Client()
+        try:
+            status = c.call('open', app='StudioDemo')
+            sid = status['session']
+            before = c.call('snapshot', session=sid, refresh=True)
+            sibling, = locate(before, 'Project JSON')
+            old, = locate(before, 'Export')
+            assert old['sources'] == [dict(darwin='ax', win32='uia', linux='atspi')[sys.platform]]
+            (base/'rename').touch()
+            wait_for((base/'renamed').exists)
+            time.sleep(.24)
+            delta = c.call('changes', session=sid, **{'from': 1})
+            after = c.call('snapshot', session=sid)
+            status = c.call('status', session=sid)
+            stats = status['traversal']
+            print('branch', status['notifications'], stats, delta['kind'], flush=True)
+            assert len(delta.get('deltas', [])) == 1
+            assert replay.apply(before, delta['deltas'][0]) == after
+            assert locate(after, 'Project JSON') == [sibling]
+            assert locate(after, 'Save copy')[0]['id'] == old['id']
+            assert status['notifications'] and stats['reads'] and stats['reused']
+            assert c.call('snapshot', session=sid, refresh=True) == after
+            full = c.call('status', session=sid)['traversal']
+            assert full['reused'] == 0 and full['reads'] > stats['reads'], full
+            print('full', full)
+            c.call('close', session=sid)
+        finally:
+            c.stop()
+
+
+@contextmanager
+def disposable():
+    if sys.platform == 'darwin':
+        import AppKit as A
+        url = A.NSURL.fileURLWithPath_('/System/Applications/Calculator.app')
+        prior = {p.processIdentifier() for p in A.NSWorkspace.sharedWorkspace().runningApplications()}
+        app, error = A.NSWorkspace.sharedWorkspace().launchApplicationAtURL_options_configuration_error_(
+            url, A.NSWorkspaceLaunchNewInstance | A.NSWorkspaceLaunchWithoutActivation, {}, None)
+        assert app and app.processIdentifier() not in prior, error
+        try:
+            yield app.processIdentifier(), 'Calculator', 'ax'
+        finally:
+            app.terminate()
+    else:
+        program, source = {
+            'win32': ([str(Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/charmap.exe')], 'uia'),
+            'linux': (['mousepad', '--disable-server'], 'atspi'),
+        }[sys.platform]
+        with subprocess.Popen(program, stdout=subprocess.DEVNULL) as app:
+            try:
+                yield app.pid, Path(program[0]).name, source
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+
+
+def application():
+    with disposable() as (pid, name, source):
+        time.sleep(1.6)
+        os.environ.update(MAGISTER_APP='Compatibility', MAGISTER_PID=str(pid))
+        c = Client()
+        try:
+            status = c.call('open', app='Compatibility')
+            sid = status['session']
+            before = c.call('snapshot', session=sid, refresh=True)
+            after = c.call('snapshot', session=sid, refresh=True)
+            nodes, _ = replay.index(after)
+            prior, _ = replay.index(before)
+            named = [n for n in nodes.values() if n.get('name') and n.get('box')
+                     and source in n['sources'] and n['role'] != 'window' and not n['sensitive']]
+            stable = [n for n in named if prior.get(n['id'], {}).get('name') == n['name']]
+            print(name, 'nodes', len(nodes), 'named with bounds', len(named),
+                  'stable', len(stable), 'issues', after['issues'], 'spaces', after['spaces'])
+            assert len(stable) >= 2 and not after['capabilities']['capture']
+            item = stable[0]
+            hits = c.call('find', session=sid, selector={'name': item['name']})['matches']
+            assert any(hit['id'] == item['id'] for hit in hits)
+            assert c.call('snapshot', session=sid, subtree=item['id'])['root'] == item
+            c.call('close', session=sid)
+        finally:
+            c.stop()
+
+
+def geometry():
+    """Synthetic display layouts through the production coordinate functions."""
+    from collections import namedtuple
+    sys.path.insert(0, 'platform')
+    from geometry import ax_transform, uia_transform, uia_box, clip, local_box
+    screens = [(0, 0, 1920, 1080, 2), (-1280, 0, 1280, 1024, 1),
+               (0, 1080, 1920, 1080, 1)]
+    for x, y, factor in [(-350, 100, 1), (-150, 100, 2), (100, -250, 1), (100, -40, 2)]:
+        mapping = ax_transform((x, y, 540, 290), screens)
+        assert mapping['scale'] == factor
+        box = local_box((x+50, y+40, 210, 56), mapping['origin'], mapping['scale'])
+        assert box == [v*factor for v in (50, 40, 210, 56)]
+    assert ax_transform((-4000, 0, 10, 10), screens)['scale'] is None
+    rect = namedtuple('Rect', 'left top right bottom')
+    for dpi, x, y, expected in [(96, 0, 0, 100), (120, -800, 0, 125),
+                                (144, -900, -50, 150), (192, 200, -600, 200)]:
+        mapping = uia_transform(rect(x, y, x+800, y+500), dpi)
+        assert mapping['scale'] == expected/100
+        box = uia_box(rect(x+10, y+20, x+10+expected, y+60), mapping)
+        assert box == [10, 20, expected, 40]
+    assert clip([-2, 0, 12.6, 5], 25, 20) == [0, 0, 11, 5]
+    assert clip([10.6, 0, 14.4, 5], 25, 20) == [11, 0, 14, 5]
+    print('AX and UIA mixed-scale coordinate replay passed')
+
+
+def displays():
+    """Move the AppKit test window across the actual attached displays."""
+    import AppKit as A
+    screens = A.NSScreen.screens()
+    assert len(screens) > 1, 'multiple displays required'
+    with fixture('native') as base:
+        c = Client()
+        try:
+            sid = c.call('open', app='StudioDemo')['session']
+            before = c.call('snapshot', session=sid)
+            old, = locate(before, 'Export')
+            for i in [*range(1, len(screens)), 0]:
+                (base/'screen').write_text(str(i))
+                (base/'screen').replace(base/'move')
+                wait_for(lambda: not (base/'move').exists())
+                time.sleep(.2)
+                change = c.call('changes', session=sid, **{'from': before['rev']})
+                after = c.call('snapshot', session=sid)
+                node, = locate(after, 'Export')
+                mapping = c.call('status', session=sid)['transform']['windows'][0]
+                scale = screens[i].backingScaleFactor()
+                print('Mac display', i, mapping, change['kind'], node['box'])
+                assert change['kind'] == 'resync' and node['id'] == old['id']
+                assert mapping['scale'] == scale and after['spaces'][0]['width'] == 540*scale
+                assert mapping['origin'][0] == screens[i].frame().origin.x+140
+                assert abs(node['box'][0]/scale-50) <= 4 and abs(node['box'][1]/scale-40) <= 4
+                before = after
+            c.call('close', session=sid)
+        finally:
+            c.stop()
+
+
+def mixed():
+    """Move only our disposable fixture on an isolated two-output compositor."""
+    with fixture('native') as base:
+        def info():
+            return json.loads((base/'surface.json').read_bytes())
+        pid = info()['pid']
+        assert info()['scale'] == 1
+        c = Client()
+        try:
+            status = c.call('open', app='StudioDemo')
+            sid = status['session']
+            before = c.call('snapshot', session=sid)
+            old, = locate(before, 'Export')
+            assert old['sources'] == ['atspi']
+            for scale in (2, 1):
+                cmd = f'[pid={pid} title="^StudioDemo$"] move container to output HEADLESS-{scale}'
+                result = json.loads(subprocess.check_output(['swaymsg', '-r', cmd]))
+                assert result and result[0]['success']
+                wait_for(lambda: info()['scale'] == scale)
+                changes = c.call('changes', session=sid, **{'from': before['rev']})
+                after = c.call('snapshot', session=sid)
+                control, = locate(after, 'Export')
+                status = c.call('status', session=sid)
+                print('scale', status['transform'], changes['kind'], control['box'])
+                assert changes['kind'] == 'resync' and after['rev'] == before['rev']+1
+                assert control['id'] == old['id'] and status['transform']['scale'] == scale
+                assert control['box'] == [v*scale for v in old['box']]
+                assert after['spaces'][0]['width'] == 540*scale
+                assert after['spaces'][0]['height'] == 290*scale
+                assert status['traversal']['reused'] == 0
+                before = after
+            c.call('close', session=sid)
+        finally:
+            c.stop()
+
+
+if __name__ == '__main__':
+    for check in sys.argv[1:]:
+        {'branch': branch, 'application': application, 'mixed': mixed,
+         'geometry': geometry, 'displays': displays}[check]()

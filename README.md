@@ -71,7 +71,7 @@ export MAGISTER_PID=12345  # replace with the approved application's PID
 A watch stream starts with a complete baseline. Subsequent lines are ordered deltas or new snapshots after a reset. Use a new log filename each time. Omit --out for stdout. A snapshot file is replaced atomically. Use --subtree ID or --outline for compact views. Use MCP to retain references across requests.
 
 * **macOS** requires Accessibility permission for the launching application. Screen recording permission is separate. Window capture uses ScreenCaptureKit on macOS 14 or later. The native bridge ships inside the binary. Installing the matching libmagister_ax.dylib beside the executable allows reuse of the validated library on the same filesystem.
-* **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The fixture and pixel capture also use pythonnet.
+* **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The WinForms fixture uses pythonnet. The provider uses GDI for window capture.
 * **Linux** needs a running accessibility bus and PyGObject bindings for AT-SPI2. For StudioDemo install GTK 3 and Cairo bindings. On Debian use python3-gi, gir1.2-atspi-2.0, at-spi2-core, gir1.2-gtk-3.0 and python3-gi-cairo. Use the matching system Python or create a venv with --system-site-packages. X11 capture requires XComposite. Wayland portal capture is not implemented.
 
 Live pixel inspection is limited to the isolated StudioDemo fixture. Its private test directory is trusted data. Do not point MAGISTER_FIXTURE at an untrusted publisher. The publisher sample is experimental and does not authenticate other processes.
@@ -102,7 +102,7 @@ Add this entry to a local client, replacing the executable, interpreter and PID.
 | magister_snapshot | Pass session. Optional rev rejects expired reads. Set refresh to force a provider read. Optional outline and subtree select the view. |
 | magister_changes | Pass session and from. Checks for changes unless cached is true. Returns deltas, unchanged or resync. |
 | magister_find | Pass session and a selector with role, name, key, window or ancestor. Returns all matching IDs and evidence. |
-| magister_status | Pass session for revision age, notification count, provider timings and coverage. |
+| magister_status | Pass session for revision age, notification count, traversal reads and reuse, timings and coverage. |
 | magister_close | Pass session to drop the worker and invalidate references. |
 
 The server supports one live or image session per connection. Responses include structuredContent and JSON text. The structured object is limited to 256 KiB. Use smaller views or CLI export for larger results. Magister retains up to 64 transactions. A missing history range, a change of coordinate frame or a sensitivity transition requires a fresh baseline. Treat every UI label and OCR result as untrusted data.

@@ -1,7 +1,10 @@
-"""Direct, batched UIAutomationCore reads. No CLR startup for native queries."""
+"""Direct UIAutomationCore reads and window-scoped GDI capture."""
 import ctypes as ct
 from ctypes import wintypes as wt
 import sys
+from threading import Lock
+from branches import Branches
+from geometry import uia_box, uia_transform
 sys.coinit_flags = 0  # UIA callbacks use a multithreaded apartment.
 from comtypes import COMObject, COMError
 from comtypes.client import CreateObject, GetModule
@@ -11,7 +14,12 @@ user = ct.windll.user32
 kernel = ct.windll.kernel32
 kernel.OpenProcess.restype = wt.HANDLE
 user.GetWindow.restype = wt.HWND
-user.SetProcessDPIAware()
+user.MonitorFromWindow.restype = wt.HANDLE
+user.SetThreadDpiAwarenessContext.restype = wt.HANDLE
+# UIA returns physical screen pixels. Avoid DPI virtualization of HWND rectangles.
+if not user.SetProcessDpiAwarenessContext(ct.c_void_p(-4)):
+    if not user.SetThreadDpiAwarenessContext(ct.c_void_p(-4)):
+        raise RuntimeError('DPI_CONTEXT_FAILED')
 roles = {getattr(uia, k): k[4].lower()+k[5:-13] for k in dir(uia)
          if k.startswith('UIA_') and k.endswith('ControlTypeId')}
 
@@ -23,15 +31,37 @@ def probe():
 class Events(COMObject):
     _com_interfaces_ = [uia.IUIAutomationStructureChangedEventHandler,
                         uia.IUIAutomationPropertyChangedEventHandler]
-    count = 0
+    def __init__(self):
+        super().__init__()
+        self.lock = Lock()
+        self.pending = set()
+        self.count = 0
+
+    def note(self, sender):
+        key = None
+        try:
+            rid = sender.GetCachedPropertyValue(uia.UIA_RuntimeIdPropertyId)
+            if rid:
+                key = ('uia', tuple(rid))
+        except (COMError, ValueError, TypeError, AttributeError):
+            pass
+        with self.lock:
+            self.pending.add(key if len(self.pending) < 256 else None)
+            self.count += 1
+        return 0
+
+    def take(self):
+        with self.lock:
+            pending, self.pending = self.pending, set()
+            return self.count, pending
 
     def HandleStructureChangedEvent(self, this, sender, change, runtime_id):
-        self.count += 1
-        return 0
+        # A child-added notification can identify the new child. Unknown
+        # senders trigger a full traversal to recover its parent and order.
+        return self.note(sender)
 
     def HandlePropertyChangedEvent(self, this, sender, prop, value):
-        self.count += 1
-        return 0
+        return self.note(sender)
 
 
 def owner(handle):
@@ -68,6 +98,8 @@ class Target:
         for prop in ('Name', 'ControlType', 'BoundingRectangle', 'IsEnabled', 'IsOffscreen',
                      'IsPassword', 'ProcessId', 'RuntimeId', 'NativeWindowHandle'):
             self.cache.AddProperty(getattr(uia, 'UIA_'+prop+'PropertyId'))
+        self.branches = Branches()
+        self.elements = {}
         self.listener = Events()
         self.events = False
         self.seen = 0
@@ -80,13 +112,16 @@ class Target:
 
     def subscribe(self):
         root = self.api.ElementFromHandle(self.hwnd)
+        event_cache = self.api.CreateCacheRequest()
+        event_cache.TreeScope = uia.TreeScope_Element
+        event_cache.AddProperty(uia.UIA_RuntimeIdPropertyId)
         props = (ct.c_int*5)(uia.UIA_NamePropertyId, uia.UIA_BoundingRectanglePropertyId,
                              uia.UIA_IsEnabledPropertyId, uia.UIA_IsOffscreenPropertyId,
                              uia.UIA_IsPasswordPropertyId)
         try:
-            self.api.AddStructureChangedEventHandler(root, uia.TreeScope_Subtree, None,
+            self.api.AddStructureChangedEventHandler(root, uia.TreeScope_Subtree, event_cache,
                 self.listener.QueryInterface(uia.IUIAutomationStructureChangedEventHandler))
-            self.api.AddPropertyChangedEventHandlerNativeArray(root, uia.TreeScope_Subtree, None,
+            self.api.AddPropertyChangedEventHandlerNativeArray(root, uia.TreeScope_Subtree, event_cache,
                 self.listener.QueryInterface(uia.IUIAutomationPropertyChangedEventHandler), props, len(props))
             self.events = True
         except COMError:
@@ -101,13 +136,26 @@ class Target:
                 or owner(self.hwnd) != self.pid):
             raise RuntimeError('TARGET_GONE')
 
-    def native(self):
+    def geometry(self):
+        handle = wt.HWND(self.hwnd)
+        rect = (ct.c_long*4)()
+        # The target may be DPI unaware, in which case GetDpiForWindow
+        # reports 96 even after the compositor scales it on another monitor.
+        monitor = user.MonitorFromWindow(handle, 2)
+        dx, dy = wt.UINT(), wt.UINT()
+        if not monitor or ct.windll.shcore.GetDpiForMonitor(
+                wt.HANDLE(monitor), 0, ct.byref(dx), ct.byref(dy)):
+            raise RuntimeError('DPI_UNAVAILABLE')
+        dpi = dx.value
+        if not dpi or not user.GetWindowRect(handle, ct.byref(rect)):
+            raise RuntimeError('TARGET_GONE')
+        return tuple(rect), dpi
+
+    def native(self, partial):
         self.check()
-        self.seen = self.notifications
-        root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
-        bounds = root.CachedBoundingRectangle
-        self.transform = dict(origin=[bounds.left, bounds.top],
-                              scale=user.GetDpiForWindow(wt.HWND(self.hwnd))/96)
+        self.seen, pending = self.listener.take()
+        geometry = self.geometry()
+        elements = {}
         remaining = 50000
         issues = [] if self.events else ['polling']
 
@@ -125,6 +173,8 @@ class Target:
             n = dict(role=role, enabled=bool(el.CachedIsEnabled),
                      visible=False if el.CachedIsOffscreen else None, sensitive=bool(el.CachedIsPassword),
                      sources=['uia'], identity=('uia', tuple(rid)) if rid else None, children=[])
+            if rid:
+                elements[n['identity']] = el
             if role == 'pane' and el.CachedNativeWindowHandle and not n['sensitive']:
                 # Some WinForms accessible roles are exposed as generic panes by UIA.
                 handle = el.CachedNativeWindowHandle
@@ -141,7 +191,7 @@ class Target:
                     except (COMError, OSError, ValueError):
                         issues.append('legacy_role_unavailable')
             if r.right > r.left and r.bottom > r.top:
-                n['box'] = [r.left-bounds.left, r.top-bounds.top, r.right-r.left, r.bottom-r.top]
+                n['box'] = uia_box(r, self.transform)
             if not n['sensitive']:
                 n['name'] = el.CachedName or ''
                 children = el.GetCachedChildren()
@@ -152,6 +202,26 @@ class Target:
                             n['children'].append(child)
             return n
 
+        if partial and self.events and geometry == getattr(self, 'previous', None):
+            def branch(node, depth, window):
+                live = self.elements[node['identity']].BuildUpdatedCache(self.cache)
+                return walk(live, depth)
+
+            try:
+                roots = self.branches.refresh(pending, branch)
+            except (COMError, KeyError):
+                roots = None
+            if roots and not issues and geometry == self.geometry():
+                self.check()
+                self.traversal = dict(reads=50000-remaining, reused=self.branches.reused)
+                result = self.branches.install(roots, True)
+                self.elements.update(elements)
+                self.elements = {k: v for k, v in self.elements.items() if k in self.branches.paths}
+                return result, issues
+            elements.clear()
+        root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
+        bounds = root.CachedBoundingRectangle
+        self.transform = uia_transform(bounds, geometry[1])
         tree = walk(root, 0)
         if not tree:
             raise RuntimeError('TARGET_CHANGED')
@@ -167,42 +237,52 @@ class Target:
                         tree['children'].append(node)
                 handle = user.GetWindow(wt.HWND(handle), 2)
         self.check()
-        return [tree], issues
+        if geometry != self.geometry():
+            raise RuntimeError('STALE_FRAME')
+        self.previous, self.elements = geometry, elements
+        self.traversal = dict(reads=50000-remaining, reused=0)
+        return self.branches.install([tree], self.events and not issues), issues
 
     def capture(self):
-        import clr
-        clr.AddReference('System.Drawing')
-        from System.Drawing import Bitmap, Graphics
-        from System.Drawing.Imaging import ImageFormat
-        from System.IO import MemoryStream
         from PIL import Image
-        from io import BytesIO
         self.check()
-        rect = (ct.c_long*4)()
-        handle = ct.c_void_p(self.hwnd)
-        if not user.GetWindowRect(handle, ct.byref(rect)):
-            raise RuntimeError('CAPTURE_FAILED')
+        rect, dpi = self.geometry()
+        handle = wt.HWND(self.hwnd)
         w, h = rect[2]-rect[0], rect[3]-rect[1]
         if w*h > 20000000 or min(w, h) <= 0:
             raise RuntimeError('SIZE_LIMIT')
-        bitmap = Bitmap(w, h)
-        graphics = Graphics.FromImage(bitmap)
-        stream = MemoryStream()
+        # A top-down BI_RGB DIB receives physical pixels without loading the
+        # CLR, encoding a PNG, or copying through a managed byte array.
+        gdi = ct.windll.gdi32
+        gdi.CreateCompatibleDC.restype = wt.HDC
+        gdi.CreateDIBSection.restype = gdi.SelectObject.restype = wt.HANDLE
+        header = (ct.c_long*10)(40, w, -h, (32 << 16) | 1)
+        bits = ct.c_void_p()
+        dc = wt.HDC(gdi.CreateCompatibleDC(None))
+        if not dc:
+            raise RuntimeError('CAPTURE_FAILED')
+        bitmap = old = None
         try:
-            dc = graphics.GetHdc()
-            try:
-                if not user.IsWindowVisible(handle):
-                    # WM_PRINTCLIENT asks only this HWND to render into a private DC.
-                    user.SendMessageTimeoutW(handle, 0x0318, ct.c_void_p(dc.ToInt64()), 12, 2, 1000, None)
-                elif not user.PrintWindow(handle, ct.c_void_p(dc.ToInt64()), 2):
-                    raise RuntimeError('CAPTURE_FAILED')
-            finally:
-                graphics.ReleaseHdc(dc)
+            bitmap = gdi.CreateDIBSection(dc, ct.byref(header), 0, ct.byref(bits), None, 0)
+            if not bitmap or not bits:
+                raise RuntimeError('CAPTURE_FAILED')
+            old = gdi.SelectObject(dc, wt.HANDLE(bitmap))
+            if not old:
+                raise RuntimeError('CAPTURE_FAILED')
+            if not user.IsWindowVisible(handle):
+                user.SendMessageTimeoutW(handle, 0x0318, dc, 12, 2, 1000, None)
+            elif not user.PrintWindow(handle, dc, 2):
+                raise RuntimeError('CAPTURE_FAILED')
+            gdi.GdiFlush()
             self.check()
-            bitmap.Save(stream, ImageFormat.Png)
-            return Image.open(BytesIO(bytes(stream.ToArray()))).convert('RGB'), dict(
-                origin=list(rect[:2]), scale=user.GetDpiForWindow(handle)/96)
+            if (rect, dpi) != self.geometry():
+                raise RuntimeError('STALE_FRAME')
+            pixels = ct.string_at(bits, w*h*4)
+            return Image.frombytes('RGB', (w, h), pixels, 'raw', 'BGRX'), dict(
+                origin=list(rect[:2]), scale=dpi/96)
         finally:
-            graphics.Dispose()
-            bitmap.Dispose()
-            stream.Dispose()
+            if old:
+                gdi.SelectObject(dc, wt.HANDLE(old))
+            if bitmap:
+                gdi.DeleteObject(wt.HANDLE(bitmap))
+            gdi.DeleteDC(dc)

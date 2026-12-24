@@ -96,6 +96,8 @@ def live(mode):
         def cold():
             data = subprocess.check_output([exe,'snapshot','--app','StudioDemo'])
             assert b'Export' in data
+            if mode == 'canvas':
+                assert b'"capture":true' in data and b'"ocr"' in data and b'fixture_offscreen_render' not in data
             return len(data)
         trials('cold_'+mode+'_cli',30,cold)
         c = Client()

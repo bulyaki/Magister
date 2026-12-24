@@ -7,14 +7,35 @@ static AXUIElementRef app;
 static AXObserverRef observer;
 static NSArray *attributes;
 static NSArray *windows;
-static NSMapTable *previous;
+static NSMapTable *previous, *cache, *building;
+static NSMutableSet *dirty;
+static BOOL invalidateAll;
+static NSUInteger reads, reused;
 static NSUInteger nextID, events;
 static NSData *reply;
 static BOOL subscribed;
 
-static void changed(AXObserverRef sender, AXUIElementRef element, CFStringRef name, void *context) {
-    (void)sender; (void)element; (void)name; (void)context;
+static void changed(AXObserverRef sender, AXUIElementRef element, CFStringRef name,
+                    CFDictionaryRef info, void *context) {
+    (void)sender; (void)context;
     events++;
+    if (info && CFEqual(name, kAXLayoutChangedNotification)) {
+        id items = ((__bridge NSDictionary *)info)[(__bridge NSString *)kAXUIElementsKey];
+        if ([items isKindOfClass:NSArray.class] && [items count]) {
+            if ([items count] > 256) { invalidateAll = YES; return; }
+            for (id item in items) {
+                if (![previous objectForKey:item] || dirty.count >= 256) invalidateAll = YES;
+                else [dirty addObject:item];
+            }
+            return;
+        }
+    }
+    id key = (__bridge id)element;
+    // Detached nodes and window-wide notifications have no safe local scope.
+    if (!key || ![previous objectForKey:key] || dirty.count >= 256 ||
+        CFEqual(name, kAXUIElementDestroyedNotification) || CFEqual(name, kAXWindowCreatedNotification))
+        invalidateAll = YES;
+    else [dirty addObject:key];
 }
 
 bool magister_trusted(void) { return AXIsProcessTrusted(); }
@@ -25,14 +46,16 @@ bool magister_open(pid_t pid) {
         target = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (!target || target.terminated) return false;
         if (!AXIsProcessTrusted()) return true;
+        dirty = [NSMutableSet set];
         app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, 0.4);
         attributes = @[@"AXRole", @"AXSubrole", @"AXTitle", @"AXEnabled", @"AXChildren",
                        @"AXPosition", @"AXSize", @"AXExpanded", @"AXDescription"];
-        if (AXObserverCreate(pid, changed, &observer) == kAXErrorSuccess) {
+        if (AXObserverCreateWithInfoCallback(pid, changed, &observer) == kAXErrorSuccess) {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer),
                                kCFRunLoopDefaultMode);
-            for (NSString *name in @[@"AXWindowCreated", @"AXFocusedWindowChanged", @"AXMenuOpened"])
+            for (NSString *name in @[@"AXWindowCreated", @"AXFocusedWindowChanged", @"AXMenuOpened",
+                                     @"AXTitleChanged", @"AXValueChanged"])
                 AXObserverAddNotification(observer, app, (__bridge CFStringRef)name, NULL);
         }
         return true;
@@ -77,23 +100,8 @@ static BOOL value(id obj, AXValueType kind, void *dest) {
         && AXValueGetValue((__bridge AXValueRef)obj, kind, dest);
 }
 
-static double backingScale(CGRect rect, NSMutableSet *issues) {
-    NSArray *screens = NSScreen.screens;
-    double primaryHeight = NSScreen.screens.firstObject.frame.size.height;
-    double best = 0, scale = 1;
-    for (NSScreen *screen in screens) {
-        CGRect frame = screen.frame;
-        frame.origin.y = primaryHeight - CGRectGetMaxY(frame);
-        CGRect intersection = CGRectIntersection(rect, frame);
-        double area = intersection.size.width * intersection.size.height;
-        if (area > best) { best = area; scale = screen.backingScaleFactor; }
-    }
-    if (!best) [issues addObject:@"unverified_scale"];
-    return scale;
-}
-
-static NSDictionary *walk(id element, int depth, CGPoint origin, double scale,
-                           NSMapTable *ids, NSMutableSet *issues, NSMutableArray *frames) {
+static NSDictionary *walk(id element, int depth,
+                           NSMapTable *ids, NSMutableSet *issues, BOOL refresh) {
     if (depth > 64 || ids.count >= 50000) {
         [issues addObject:@"tree_limit"];
         return nil;
@@ -103,15 +111,29 @@ static NSDictionary *walk(id element, int depth, CGPoint origin, double scale,
         return nil;
     }
     AXUIElementRef ref = (__bridge AXUIElementRef)element;
-    CFArrayRef raw = NULL;
-    pid_t pid = 0;
-    if (AXUIElementGetPid(ref, &pid) || pid != target.processIdentifier ||
-        AXUIElementCopyMultipleAttributeValues(ref, (__bridge CFArrayRef)attributes, 0, &raw)) {
-        [issues addObject:@"ax_partial"];
-        return nil;
+    refresh |= [dirty containsObject:element];
+    NSArray *prior = [cache objectForKey:element];
+    NSArray *v = depth && !refresh ? prior : nil;
+    if (v) reused++;
+    else {
+        reads++;
+        CFArrayRef raw = NULL;
+        pid_t pid = 0;
+        if (AXUIElementGetPid(ref, &pid) || pid != target.processIdentifier ||
+            AXUIElementCopyMultipleAttributeValues(ref, (__bridge CFArrayRef)attributes, 0, &raw)) {
+            [issues addObject:@"ax_partial"];
+            return nil;
+        }
+        v = CFBridgingRelease(raw);
+        if (v.count != attributes.count) { [issues addObject:@"ax_partial"]; return nil; }
+        CGPoint p1, p2;
+        CGSize s1, s2;
+        if (!prior || ![v[4] isEqual:prior[4]] ||
+            !value(v[5], kAXValueCGPointType, &p1) || !value(prior[5], kAXValueCGPointType, &p2) ||
+            !value(v[6], kAXValueCGSizeType, &s1) || !value(prior[6], kAXValueCGSizeType, &s2) ||
+            !CGPointEqualToPoint(p1, p2) || !CGSizeEqualToSize(s1, s2))
+            refresh = YES;
     }
-    NSArray *v = CFBridgingRelease(raw);
-    if (v.count != attributes.count) { [issues addObject:@"ax_partial"]; return nil; }
     NSNumber *identity = [previous objectForKey:element] ?: @(++nextID);
     [ids setObject:identity forKey:element];
     static NSDictionary *roles;
@@ -124,6 +146,7 @@ static NSDictionary *walk(id element, int depth, CGPoint origin, double scale,
     NSMutableDictionary *node = [@{@"identity":identity, @"role":roles[v[0]] ?: @"unknown",
         @"sources":@[@"ax"], @"sensitive":@(secret), @"children":children} mutableCopy];
     if (!secret) {
+        [building setObject:v forKey:element];
         for (id title in @[v[2], v[8]]) {
             if ([title isKindOfClass:NSString.class] && [title length]) { node[@"name"] = title; break; }
         }
@@ -133,18 +156,12 @@ static NSDictionary *walk(id element, int depth, CGPoint origin, double scale,
     CGPoint p;
     CGSize size;
     if (value(v[5], kAXValueCGPointType, &p) && value(v[6], kAXValueCGSizeType, &size)) {
-        if (!depth) {
-            origin = p;
-            scale = backingScale((CGRect){p, size}, issues);
-            [frames addObject:@{@"origin":@[@(p.x), @(p.y)], @"scale":@(scale)}];
-        }
-        node[@"box"] = @[@((p.x-origin.x)*scale), @((p.y-origin.y)*scale),
-                         @(size.width*scale), @(size.height*scale)];
+        node[@"box"] = @[@(p.x), @(p.y), @(size.width), @(size.height)];
     }
     if (!secret && [v[4] isKindOfClass:NSArray.class]) {
         if ([v[4] count] > 10000) { [issues addObject:@"tree_limit"]; return nil; }
         for (id child in v[4]) {
-            NSDictionary *n = walk(child, depth+1, origin, scale, ids, issues, frames);
+            NSDictionary *n = walk(child, depth+1, ids, issues, refresh);
             if (n) [children addObject:n];
         }
     }
@@ -158,7 +175,7 @@ static const void *serialize(NSDictionary *data, size_t *length) {
 }
 
 // The returned bytes remain valid until the next snapshot, within this worker only.
-const void *magister_read(size_t *length) {
+const void *magister_read(size_t *length, bool partial) {
     @autoreleasepool {
         if (!magister_alive()) return serialize(@{@"error":@"TARGET_GONE"}, length);
         if (!app || !AXIsProcessTrusted())
@@ -168,18 +185,31 @@ const void *magister_read(size_t *length) {
         NSArray *wins = CFBridgingRelease(copied);
         if (status || ![wins isKindOfClass:NSArray.class] || !wins.count)
             return serialize(@{@"issues":@[@"ax_windows_unavailable"],@"roots":@[]}, length);
+        BOOL refresh = !partial || invalidateAll || !dirty.count || ![windows isEqual:wins];
         watch(wins);
+        reads = reused = 0;
+        building = [NSMapTable strongToStrongObjectsMapTable];
         NSMapTable *ids = [NSMapTable strongToStrongObjectsMapTable];
         NSMutableArray *roots = [NSMutableArray array], *frames = [NSMutableArray array];
         NSMutableSet *issues = [NSMutableSet set];
         if (!subscribed) [issues addObject:@"polling"];
+        for (NSScreen *screen in NSScreen.screens) {
+            CGRect f = screen.frame;
+            [frames addObject:@[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height),
+                                @(screen.backingScaleFactor)]];
+        }
         for (id win in wins) {
-            NSDictionary *root = walk(win, 0, CGPointZero, 1, ids, issues, frames);
+            NSDictionary *root = walk(win, 0, ids, issues, refresh);
             if (root) [roots addObject:root];
         }
         if ([issues containsObject:@"tree_limit"]) return serialize(@{@"error":@"TREE_LIMIT"}, length);
         previous = ids;
-        return serialize(@{@"roots":roots, @"issues":issues.allObjects, @"windows":frames}, length);
+        cache = issues.count ? nil : building;
+        building = nil;
+        [dirty removeAllObjects];
+        invalidateAll = NO;
+        return serialize(@{@"roots":roots, @"issues":issues.allObjects, @"displays":frames,
+                           @"traversal":@{@"reads":@(reads), @"reused":@(reused)}}, length);
     }
 }
 
@@ -199,6 +229,38 @@ static BOOL awaitCapture(dispatch_semaphore_t done) {
     return YES;
 }
 
+// Resolve the requested window concurrently with AX. No pixels are
+// requested until the worker has checked the native tree for sensitive nodes.
+static dispatch_semaphore_t pending;
+static id selected;
+static CGWindowID requested;
+void magister_prepare(CGWindowID handle) {
+    @autoreleasepool {
+        if (!handle || !magister_alive() || !CGPreflightScreenCaptureAccess()) return;
+        if (@available(macOS 14.0, *)) {
+            dispatch_semaphore_t listed = dispatch_semaphore_create(0);
+            pending = listed;
+            requested = handle;
+            selected = nil;
+            pid_t pid = target.processIdentifier;
+            [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+                completionHandler:^(SCShareableContent *content, NSError *error) {
+                    SCWindow *match = nil;
+                    if (!error) for (SCWindow *candidate in content.windows) {
+                        if (candidate.windowID == handle && candidate.owningApplication.processID == pid) {
+                            match = candidate;
+                            break;
+                        }
+                    }
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (listed == pending) selected = match;
+                        dispatch_semaphore_signal(listed);
+                    });
+                }];
+        }
+    }
+}
+
 // Only a verified fixture window may be requested. Never substitute a display crop.
 const void *magister_capture(CGWindowID handle, Surface *out) {
     @autoreleasepool {
@@ -206,22 +268,12 @@ const void *magister_capture(CGWindowID handle, Surface *out) {
         if (@available(macOS 14.0, *)) {
             // ScreenCaptureKit needs an initialized window server connection.
             [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
-            dispatch_semaphore_t listed = dispatch_semaphore_create(0);
-            __block SCWindow *window = nil;
-            pid_t pid = target.processIdentifier;
-            [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
-                completionHandler:^(SCShareableContent *content, NSError *error) {
-                    if (!error) {
-                        for (SCWindow *candidate in content.windows) {
-                            if (candidate.windowID == handle && candidate.owningApplication.processID == pid) {
-                                window = candidate;
-                                break;
-                            }
-                        }
-                    }
-                    dispatch_semaphore_signal(listed);
-                }];
-            if (!awaitCapture(listed) || !window || !magister_alive()) return NULL;
+            if (!pending || requested != handle) magister_prepare(handle);
+            BOOL ready = pending && awaitCapture(pending);
+            pending = nil;
+            SCWindow *window = selected;
+            selected = nil;
+            if (!ready || !window || !magister_alive()) return NULL;
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             double scale = filter.pointPixelScale;
@@ -234,11 +286,29 @@ const void *magister_capture(CGWindowID handle, Surface *out) {
             config.ignoreShadowsSingleWindow = YES;
             dispatch_semaphore_t captured = dispatch_semaphore_create(0);
             __block id frame = nil;
-            [SCScreenshotManager captureImageWithFilter:filter configuration:config
-                completionHandler:^(CGImageRef image, NSError *error) {
-                    if (!error && image) frame = (__bridge id)image;
-                    dispatch_semaphore_signal(captured);
-                }];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+            if (@available(macOS 26.0, *)) {
+                SCScreenshotConfiguration *options = [SCScreenshotConfiguration new];
+                options.width = w;
+                options.height = h;
+                options.showsCursor = NO;
+                options.ignoreShadows = YES;
+                options.includeChildWindows = NO;
+                options.dynamicRange = SCScreenshotDynamicRangeSDR;
+                [SCScreenshotManager captureScreenshotWithFilter:filter configuration:options
+                    completionHandler:^(SCScreenshotOutput *output, NSError *error) {
+                        if (!error && output.sdrImage) frame = (__bridge id)output.sdrImage;
+                        dispatch_semaphore_signal(captured);
+                    }];
+            } else
+#endif
+            {
+                [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                    completionHandler:^(CGImageRef image, NSError *error) {
+                        if (!error && image) frame = (__bridge id)image;
+                        dispatch_semaphore_signal(captured);
+                    }];
+            }
             if (!awaitCapture(captured) || !frame || !magister_alive()) return NULL;
             CGImageRef image = (__bridge CGImageRef)frame;
             if (CGImageGetWidth(image) != (size_t)w || CGImageGetHeight(image) != (size_t)h) return NULL;

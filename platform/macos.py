@@ -1,6 +1,7 @@
 import ctypes as ct
 import json
 from pathlib import Path
+from geometry import ax_transform, local_box
 
 # The Rust executable unpacks the target-specific bridge beside this worker.
 # Keep PyObjC and image codecs off the native-only path.
@@ -10,7 +11,7 @@ ax.magister_open.restype = ct.c_bool
 ax.magister_trusted.restype = ct.c_bool
 ax.magister_alive.restype = ct.c_bool
 ax.magister_events.restype = ct.c_uint64
-ax.magister_read.argtypes = [ct.POINTER(ct.c_size_t)]
+ax.magister_read.argtypes = [ct.POINTER(ct.c_size_t), ct.c_bool]
 ax.magister_read.restype = ct.c_void_p
 
 
@@ -25,6 +26,8 @@ class Surface(ct.Structure):
                 ('scale', ct.c_double), ('x', ct.c_double), ('y', ct.c_double)]
 
 
+ax.magister_prepare.argtypes = [ct.c_uint32]
+ax.magister_prepare.restype = None
 ax.magister_capture.argtypes = [ct.c_uint32, ct.POINTER(Surface)]
 ax.magister_capture.restype = ct.c_void_p
 
@@ -35,6 +38,8 @@ class Target:
         self.handle = info.get('handle')
         if not ax.magister_open(self.pid):
             raise RuntimeError('TARGET_GONE')
+        if info.get('mode') == 'canvas' and self.handle:
+            ax.magister_prepare(self.handle)
         self.notifications = 0
         self.transform = {}
 
@@ -45,15 +50,32 @@ class Target:
         self.notifications = ax.magister_events()
         return previous != self.notifications or not ax.magister_trusted()
 
-    def native(self):
+    def native(self, partial):
         size = ct.c_size_t()
-        data = ax.magister_read(ct.byref(size))
+        data = ax.magister_read(ct.byref(size), partial)
         if not data or size.value > 64*1024*1024:
             raise RuntimeError('AX_READ_FAILED')
         result = json.loads(ct.string_at(data, size.value))
         if 'error' in result:
             raise RuntimeError(result['error'])
-        self.transform = dict(windows=result.get('windows', []))
+        self.traversal = result.get('traversal', {})
+        windows = []
+        for root in result['roots']:
+            if 'box' not in root:
+                windows.append(None)
+                result['issues'].append('bounds_unavailable')
+                continue
+            transform = ax_transform(root['box'], result['displays'])
+            windows.append(transform)
+            if not transform['scale']:
+                result['issues'].append('unverified_scale')
+            stack = [root]
+            while stack:
+                node = stack.pop()
+                stack.extend(node['children'])
+                if 'box' in node:
+                    node['box'] = local_box(node['box'], transform['origin'], transform['scale'] or 1)
+        self.transform = dict(windows=windows)
         return result['roots'], result['issues']
 
     def capture(self):

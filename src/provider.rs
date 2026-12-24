@@ -57,6 +57,8 @@ impl Worker {
             }
         }
         for (name, src) in [
+            ("geometry", include_str!("../platform/geometry.py")),
+            ("branches", include_str!("../platform/branches.py")),
             ("worker", include_str!("../platform/worker.py")),
             ("vision", include_str!("../platform/vision.py")),
             ("macos", include_str!("../platform/macos.py")),
@@ -124,6 +126,7 @@ pub struct Session {
     seq: u64,
     pub times: Value,
     notifications: u64,
+    traversal: Value,
 }
 fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Result<Snapshot> {
     ensure!(v.is_object(), "INVALID_PROVIDER_RESPONSE");
@@ -161,6 +164,7 @@ impl Session {
             start,
             seq: 0,
             notifications: 0,
+            traversal: r["traversal"].take(),
             times,
         })
     }
@@ -172,6 +176,7 @@ impl Session {
         let mut r = w.request(&self.target)?;
         self.notifications = r["notifications"].as_u64().unwrap_or(0);
         self.times = r["timings"].take();
+        self.traversal = r["traversal"].take();
         if r["unchanged"] == true {
             return Ok(());
         }
@@ -206,7 +211,7 @@ impl Session {
         let s = self.store.read()?;
         Ok(
             json!({"session":s.session,"rev":s.rev,"observedMs":s.observed_ms,"ageMs":self.start.elapsed().as_millis() as i64-s.observed_ms,
-            "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications}),
+            "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications,"traversal":self.traversal}),
         )
     }
 }

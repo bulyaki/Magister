@@ -8,7 +8,7 @@ base = Path(os.environ['MAGISTER_FIXTURE'])
 base.mkdir(parents=True, exist_ok=True, mode=0o700)
 mode = sys.argv[1]
 assert mode in ('native', 'canvas', 'sdk')
-opened = False
+opened = renamed = False
 generation = 0
 labels = ['Export', 'Project JSON']
 boxes = [(50, 40, 210, 56), (50, 115, 280, 56)]
@@ -42,6 +42,16 @@ def signal():
     return False
 
 
+def rename():
+    # A localized change after both controls exist. No publisher update is
+    # sent, so only the native provider can discover the new name.
+    global renamed
+    if not renamed and (base/'rename').exists():
+        renamed = True
+        return True
+    return False
+
+
 if sys.platform == 'darwin':
     import AppKit as A
 
@@ -65,6 +75,17 @@ if sys.platform == 'darwin':
                 A.NSApp.stop_(None)
                 A.NSApp.abortModal()
                 os._exit(0)
+            if (base/'move').exists():
+                index = int((base/'move').read_text())
+                (base/'move').unlink()
+                frame = A.NSScreen.screens()[index].frame()
+                window.setFrameOrigin_((frame.origin.x+140, frame.origin.y+220))
+                publish(window.windowNumber(), window.backingScaleFactor())
+            if buttons and rename():
+                buttons[0].setTitle_('Save copy')
+                A.NSAccessibilityPostNotificationWithUserInfo(
+                    window, A.NSAccessibilityLayoutChangedNotification, {A.NSAccessibilityUIElementsKey: [buttons[0].cell()]})
+                (base/'renamed').touch()
             if signal() or not generation:
                 if buttons:
                     buttons[1].setHidden_(not opened)
@@ -140,6 +161,10 @@ elif sys.platform == 'win32':
     def tick(sender, event):
         if (base/'stop').exists():
             window.Close()
+        elif buttons and rename():
+            buttons[0].Text = 'Save copy'
+            ctypes.windll.user32.NotifyWinEvent(0x800C, ctypes.c_void_p(buttons[0].Handle.ToInt64()), -4, 0)
+            (base/'renamed').touch()
         elif signal() or not generation:
             if buttons:
                 buttons[1].Visible = opened
@@ -207,8 +232,15 @@ else:
     if buttons:
         buttons[1].hide()
 
+    previous_scale = None
+
     def poll():
-        if signal() or not generation:
+        global previous_scale
+        if buttons and rename():
+            buttons[0].set_label('Save copy')
+            (base/'renamed').touch()
+        if signal() or win.get_scale_factor() != previous_scale:
+            previous_scale = win.get_scale_factor()
             if buttons:
                 buttons[1].set_visible(opened)
             win.queue_draw()
