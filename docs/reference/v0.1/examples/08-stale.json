@@ -1,0 +1,11 @@
+{
+  "schema": "magister/0.1",
+  "session": "s7",
+  "scope": "editor01",
+  "kind": "result",
+  "requestId": "req9",
+  "rev": 42,
+  "status": "rejected",
+  "code": "STALE_REVISION",
+  "delivered": false
+}

@@ -1,0 +1,1517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Magister 0.1 reference messages",
+  "description": "Offline proposal for snapshots, atomic changes, a single action, its result, and portable scenario files. Host policy and cross-node invariants are mandatory beyond this schema.",
+  "$defs": {
+    "space": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "unit": {
+          "const": "surface_px"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 131072
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 131072
+        },
+        "inputMapped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "unit",
+        "width",
+        "height",
+        "inputMapped"
+      ],
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "inspect": {
+          "type": "boolean"
+        },
+        "capture": {
+          "type": "boolean"
+        },
+        "semantic": {
+          "type": "boolean"
+        },
+        "pointer": {
+          "type": "boolean"
+        },
+        "keyboard": {
+          "type": "boolean"
+        },
+        "record": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "inspect",
+        "capture",
+        "semantic",
+        "pointer",
+        "keyboard",
+        "record"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "enum": [
+        "system",
+        "uia",
+        "ax",
+        "atspi",
+        "dom",
+        "sdk",
+        "vision",
+        "ocr"
+      ]
+    },
+    "verb": {
+      "enum": [
+        "click",
+        "type",
+        "toggle",
+        "drag",
+        "scroll",
+        "focus",
+        "select",
+        "setValue",
+        "press"
+      ]
+    },
+    "box": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 131071
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 131071
+        },
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 131072
+        },
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 131072
+        }
+      ],
+      "minItems": 4,
+      "maxItems": 4,
+      "items": false
+    },
+    "point": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 131071
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "node": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4096
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "space": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "box": {
+          "$ref": "#/$defs/box"
+        },
+        "visible": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "occluded": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "expanded": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checked": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "focused": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selected": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/verb"
+          },
+          "minItems": 0,
+          "maxItems": 12,
+          "uniqueItems": true
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true
+        },
+        "inferred": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "parent",
+              "role",
+              "name",
+              "box",
+              "value",
+              "enabled",
+              "actions",
+              "visible",
+              "occluded"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 9,
+          "uniqueItems": true
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "fieldSource": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "parent",
+              "role",
+              "name",
+              "box",
+              "value",
+              "enabled",
+              "actions",
+              "visible",
+              "occluded"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          },
+          "minItems": 0,
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "visible",
+        "enabled",
+        "occluded",
+        "sensitive",
+        "actions",
+        "sources",
+        "children"
+      ],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "box": [
+          "space"
+        ],
+        "space": [
+          "box"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "sensitive": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "value"
+                  ]
+                },
+                {
+                  "required": [
+                    "key"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "inferred": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "inferred"
+            ]
+          },
+          "then": {
+            "required": [
+              "confidence"
+            ]
+          }
+        }
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "magister/0.1"
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "kind": {
+          "const": "snapshot"
+        },
+        "origin": {
+          "enum": [
+            "live",
+            "image"
+          ]
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "observedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "coverage": {
+          "enum": [
+            "provider",
+            "partial",
+            "unknown"
+          ]
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+          },
+          "minItems": 0,
+          "maxItems": 64,
+          "uniqueItems": true
+        },
+        "spaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/space"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        },
+        "root": {
+          "$ref": "#/$defs/node"
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "scope",
+        "kind",
+        "origin",
+        "rev",
+        "observedMs",
+        "coverage",
+        "issues",
+        "spaces",
+        "capabilities",
+        "root"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "origin": {
+                "const": "image"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "capabilities": {
+                "properties": {
+                  "semantic": {
+                    "const": false
+                  },
+                  "pointer": {
+                    "const": false
+                  },
+                  "keyboard": {
+                    "const": false
+                  },
+                  "capture": {
+                    "const": false
+                  },
+                  "record": {
+                    "const": false
+                  }
+                }
+              },
+              "spaces": {
+                "items": {
+                  "properties": {
+                    "inputMapped": {
+                      "const": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "op": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "insert"
+            },
+            "parent": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "node": {
+              "$ref": "#/$defs/node"
+            }
+          },
+          "required": [
+            "op",
+            "parent",
+            "index",
+            "node"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "remove"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "move"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            },
+            "parent": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "parent",
+            "index"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "set"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            },
+            "fields": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                "value": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "visible": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "enabled": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "occluded": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "expanded": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "checked": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "focused": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "selected": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/verb"
+                  },
+                  "minItems": 0,
+                  "maxItems": 12,
+                  "uniqueItems": true
+                },
+                "box": {
+                  "$ref": "#/$defs/box"
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "minProperties": 1
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "fields"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "delta": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "magister/0.1"
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "kind": {
+          "const": "delta"
+        },
+        "from": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "observedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/op"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "scope",
+        "kind",
+        "from",
+        "rev",
+        "observedMs",
+        "ops"
+      ],
+      "additionalProperties": false
+    },
+    "args": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "secretRef": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            }
+          },
+          "required": [
+            "secretRef"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toTarget": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
+          },
+          "required": [
+            "toTarget",
+            "durationMs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dy": {
+              "type": "integer",
+              "minimum": -12000,
+              "maximum": 12000
+            }
+          },
+          "required": [
+            "dy"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "action": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "magister/0.1"
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "kind": {
+          "const": "action"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "expectedRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "verb": {
+          "$ref": "#/$defs/verb"
+        },
+        "via": {
+          "enum": [
+            "semantic",
+            "physical"
+          ]
+        },
+        "args": {
+          "$ref": "#/$defs/args"
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "scope",
+        "kind",
+        "requestId",
+        "expectedRev",
+        "target",
+        "verb",
+        "via"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "click",
+                  "toggle",
+                  "focus",
+                  "select"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "args"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "type"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "args"
+            ],
+            "properties": {
+              "args": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "text"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "secretRef"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "drag"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "args"
+            ],
+            "properties": {
+              "args": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "toTarget"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "scroll"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "args"
+            ],
+            "properties": {
+              "args": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "dy"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "setValue"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "args"
+            ],
+            "properties": {
+              "args": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "value"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verb": {
+                "enum": [
+                  "press"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "args"
+            ],
+            "properties": {
+              "args": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "key"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "magister/0.1"
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "kind": {
+          "const": "result"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "rejected",
+            "unknown"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "delivered": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "scope",
+        "kind",
+        "requestId",
+        "rev",
+        "status",
+        "code",
+        "delivered"
+      ],
+      "additionalProperties": false
+    },
+    "selector": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "ancestor": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "window",
+        "role"
+      ],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "key"
+          ]
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "visible": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expanded": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checked": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "focused": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selected": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4096
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "step": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "click",
+                "toggle",
+                "focus",
+                "select"
+              ]
+            },
+            "target": {
+              "$ref": "#/$defs/selector"
+            }
+          },
+          "required": [
+            "op",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "type"
+            },
+            "target": {
+              "$ref": "#/$defs/selector"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "op",
+            "target",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "drag"
+            },
+            "target": {
+              "$ref": "#/$defs/selector"
+            },
+            "to": {
+              "$ref": "#/$defs/selector"
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            }
+          },
+          "required": [
+            "op",
+            "target",
+            "to",
+            "durationMs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "wait",
+                "assert"
+              ]
+            },
+            "target": {
+              "$ref": "#/$defs/selector"
+            },
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120000
+            }
+          },
+          "required": [
+            "op",
+            "target",
+            "expect",
+            "timeoutMs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "cue"
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "holdMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
+          },
+          "required": [
+            "op",
+            "label",
+            "holdMs"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "scenario": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "magister/0.1"
+        },
+        "kind": {
+          "const": "scenario"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "app": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,96}$"
+        },
+        "profiles": {
+          "type": "object",
+          "properties": {
+            "test": {
+              "type": "object",
+              "properties": {
+                "via": {
+                  "enum": [
+                    "semantic",
+                    "physical"
+                  ]
+                },
+                "captureOnFailure": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "via",
+                "captureOnFailure"
+              ],
+              "additionalProperties": false
+            },
+            "demo": {
+              "type": "object",
+              "properties": {
+                "via": {
+                  "const": "physical"
+                },
+                "fps": {
+                  "enum": [
+                    24,
+                    25,
+                    30,
+                    50,
+                    60
+                  ]
+                },
+                "pointerMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000
+                },
+                "typingCps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 200
+                },
+                "audio": {
+                  "const": "off"
+                }
+              },
+              "required": [
+                "via",
+                "fps",
+                "pointerMs",
+                "typingCps",
+                "audio"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "test",
+            "demo"
+          ],
+          "additionalProperties": false
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "schema",
+        "kind",
+        "name",
+        "app",
+        "profiles",
+        "steps"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/snapshot"
+    },
+    {
+      "$ref": "#/$defs/delta"
+    },
+    {
+      "$ref": "#/$defs/action"
+    },
+    {
+      "$ref": "#/$defs/result"
+    },
+    {
+      "$ref": "#/$defs/scenario"
+    }
+  ]
+}

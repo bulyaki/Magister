@@ -1,0 +1,267 @@
+"""One isolated, bounded, read-only provider per session. JSON Lines over private pipes."""
+import collections
+from math import dist
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+clock = time.perf_counter
+
+
+def load_engine():
+    import vision
+    return vision.Engine()
+
+
+def platform_api():
+    if sys.platform == 'darwin':
+        import macos as api
+    elif sys.platform == 'win32':
+        import windows as api
+    else:
+        import linux as api
+    return api
+
+
+def doctor():
+    result = dict(platform=sys.platform, readOnly=True, models={})
+    try:
+        result.update(platform_api().probe())
+    except Exception:
+        result.update(native='unavailable')
+    try:
+        import vision
+        vision.verified('eng.traineddata', vision.ENG)
+        result['models']['ocr'] = vision.tess.tesseract_version().splitlines()[0]
+        if (vision.MODELS/'nano.onnx').exists():
+            import onnxruntime
+            vision.verified('nano.onnx', vision.NANO)
+            result['models']['detector'] = 'Aether v6 Nano, CPU ORT '+onnxruntime.__version__
+        else:
+            result['models']['detector'] = 'geometry_only'
+    except Exception:
+        result['models']['issue'] = 'missing_or_unverified'
+    return result
+
+
+def seed():
+    path = Path(os.environ['MAGISTER_FIXTURE'])/'surface.json'
+    if path.stat().st_size > 1048576:
+        raise RuntimeError('PUBLISHER_LIMIT')
+    info = json.loads(path.read_bytes())
+    if info['version'] != 1 or info['mode'] not in ('native', 'canvas', 'sdk'):
+        raise RuntimeError('INVALID_FIXTURE')
+    return info
+
+
+def walk(nodes):
+    for n in nodes:
+        yield n
+        yield from walk(n.get('children', []))
+
+
+def sanitize(n, secret=False):
+    n['sensitive'] = bool(secret or n.get('sensitive'))
+    if n['sensitive']:
+        for k in ('name', 'value', 'key'):
+            n.pop(k, None)
+    for child in n.get('children', []):
+        sanitize(child, n['sensitive'])
+
+
+class Session:
+    def __init__(self):
+        self.target = self.info = self.engine = self.last = None
+        self.ids = {}
+        self.counter = 0
+        self.poll = 0
+        self.visual = {}
+        self.loading = None
+
+    def identify(self, root):
+        nodes = list(walk([root]))
+        counts = collections.Counter(n.get('identity') for n in nodes)
+        identities = {}
+        for n in nodes:
+            key = n.pop('identity', None)
+            if key is not None and counts[key] == 1 and key in self.ids:
+                n['id'] = self.ids[key]
+            else:
+                self.counter += 1
+                n['id'] = 'n'+str(self.counter)
+            if key is not None and counts[key] == 1:
+                identities[key] = n['id']
+            n.setdefault('children', [])
+            n.update(actions=[], occluded=None)
+            n.setdefault('visible', None)
+            n.setdefault('enabled', None)
+        self.ids = identities
+
+    def observe(self, request):
+        start = clock()
+        times = dict(native=0, detection=0, ocr=0, grouping=0, capture=0)
+        issues = []
+        image = None
+        transform = {}
+        native = []
+        info = None
+        fixture = False
+        if 'image' in request:
+            import vision
+            image = vision.load(request['image'])
+            issues += ['inferred_hierarchy', 'no_live_target']
+            root = dict(role='image', sources=['system'], identity='image', children=[])
+        else:
+            app = request['app']
+            fixture = app == 'StudioDemo' and 'MAGISTER_FIXTURE' in os.environ
+            if fixture:
+                info = seed()
+            elif app == os.environ.get('MAGISTER_APP') and os.environ.get('MAGISTER_PID'):
+                info = dict(pid=int(os.environ['MAGISTER_PID']), mode='native', sequence=1)
+            else:
+                raise RuntimeError('TARGET_NOT_GRANTED')
+            if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
+                # Only warm vision for the explicitly granted custom surface.
+                # Loading receives no frames. The main thread owns all later reads.
+                from concurrent.futures import ThreadPoolExecutor
+                pool = ThreadPoolExecutor(max_workers=1)
+                self.loading = pool.submit(load_engine)
+                pool.shutdown(wait=False)
+            if not self.target:
+                self.target = platform_api().Target(info)
+            elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode')) or info['sequence'] < self.info['sequence']:
+                raise RuntimeError('TARGET_CHANGED')
+            if self.last and hasattr(self.target, 'pump'):
+                dirty = self.target.pump()
+                if (not request.get('fresh') and info == self.info and not dirty
+                        and clock()-self.poll < .2):
+                    return dict(unchanged=True, notifications=self.target.notifications)
+            self.poll = clock()
+            t = clock()
+            native, problems = self.target.native()
+            times['native'] = (clock()-t)*1000
+            transform = getattr(self.target, 'transform', {})
+            issues += problems
+            if not fixture and not native:
+                raise RuntimeError('NATIVE_UNAVAILABLE')
+            root = dict(role='application', name=app, sources=['system'], identity='app', children=native)
+            if fixture:
+                if len(native) > 1:
+                    raise RuntimeError('AMBIGUOUS_WINDOW')
+                if not native:
+                    native.append(dict(role='window', sources=['system'], identity='surface', children=[]))
+                surface = native[0]
+                # Only the dedicated, non-secret test surface has a pixel grant.
+                if info['mode'] == 'sdk':
+                    for item in info['items']:
+                        node = {k: item[k] for k in ('key', 'name', 'role', 'enabled', 'expanded', 'visible', 'box', 'sensitive') if k in item}
+                        node.update(identity=('sdk', node['key']), sources=['sdk'], children=[])
+                        surface['children'].append(node)
+                    transform = dict(scale=info['scale'], origin=None)
+                    surface['box'] = [0, 0, *info['size']]
+                elif info['mode'] == 'canvas' or not surface['children']:
+                    if any(n.get('sensitive') for n in walk(native)):
+                        issues.append('capture_redacted')
+                    else:
+                        t = clock()
+                        image, transform = self.target.capture()
+                        if ('offscreen_window' in issues and info['mode'] == 'canvas'
+                                and not image.getbbox()):
+                            import vision
+                            image = vision.load(Path(os.environ['MAGISTER_FIXTURE'])/'render.png')
+                            issues.append('fixture_offscreen_render')
+                            transform = dict(origin=None, scale=info['scale'])
+                        times['capture'] = (clock()-t)*1000
+                        issues += ['inferred_hierarchy', 'visual_fallback']
+                        surface['box'] = [0, 0, *image.size]
+        if image is not None:
+            import vision
+            if not self.engine:
+                self.engine = self.loading.result() if self.loading else load_engine()
+                self.loading = None
+            if not self.engine.session:
+                issues.append('geometry_only')
+            nodes, metrics = self.engine.inspect(image)
+            times.update(metrics)
+            dest = native[0] if native else root
+            known = list(walk(dest['children']))
+            previous = self.visual
+            self.visual = {}
+            labels = collections.Counter(n.get('name') for n in nodes)
+            for n in nodes:
+                # Retain the original estimate for an unchanged, visually stable crop.
+                x, y, w, h = n['box']
+                # A detector may alternate between a label and its enclosing
+                # button. Require unique text, overlap and stable original pixels.
+                matches = [old for old in previous.values() if n.get('name')
+                           and old.get('name') == n['name'] and old['role'] == n['role']
+                           and vision.overlap(old['box'], n['box']) >
+                           .85*min(vision.area(old['box']), vision.area(n['box']))]
+                if len(matches) == 1 and labels[n['name']] == 1:
+                    old = matches[0]
+                    a, b, c, d = old['box']
+                    thumb = image.crop((a,b,a+c,b+d)).convert('L').resize((24,12)).tobytes()
+                    if dist(thumb, old['thumb']) < 18:
+                        n.update(box=old['box'], confidence=old['confidence'])
+                        x,y,w,h = old['box']
+                key = ('pixels', n.get('name'), tuple(n['box']))
+                n['identity'] = key
+                self.visual[key] = dict(name=n.get('name'), role=n['role'], box=n['box'], confidence=n['confidence'],
+                                        thumb=image.crop((x,y,x+w,y+h)).convert('L').resize((24,12)).tobytes())
+                if not any(k.get('box') and vision.overlap(k['box'], n['box']) > .75*vision.area(n['box'])
+                           and k.get('name') == n.get('name') for k in known):
+                    dest['children'].append(n)
+            dest['incomplete'] = True
+            if not nodes:
+                issues.append('unresolved_region')
+            if not native:
+                root['box'] = [0, 0, *image.size]
+        if fixture and seed() != info:
+            raise RuntimeError('STALE_FRAME')
+        spaces = []
+        for i, top in enumerate(native or [root]):
+            rect = top.get('box')
+            if rect:
+                width, height = map(round, rect[2:])
+                spaces.append(dict(id=f'p{i}', unit='surface_px', width=width, height=height, inputMapped=False))
+            for n in walk([top]):
+                box = n.pop('box', None)
+                if box and rect:
+                    x, y, w, h = map(round, box)
+                    r, b = min(width,x+w), min(height,y+h)
+                    x, y = max(0,x), max(0,y)
+                    if r > x and b > y:
+                        n.update(box=[x,y,r-x,b-y], space=f'p{i}')
+                    else:
+                        issues.append('bounds_unavailable')
+        sanitize(root)
+        self.identify(root)
+        self.info = info
+        issues = sorted(set(issues))
+        snap = dict(origin='image' if not info else 'live', coverage='unknown' if not info else
+                    ('partial' if issues else 'provider'), issues=issues, spaces=spaces, root=root,
+                    capabilities=dict(inspect=True, capture=bool(image and info and 'fixture_offscreen_render' not in issues), semantic=False,
+                                      pointer=False, keyboard=False, record=False))
+        times['provider'] = (clock()-start)*1000
+        notifications = getattr(self.target, 'notifications', 0)
+        if snap == self.last and transform == getattr(self, 'transform', None):
+            return dict(unchanged=True, timings=times, notifications=notifications)
+        self.last, self.transform = snap, transform
+        return dict(snapshot=snap, transform=transform, timings=times, notifications=notifications)
+
+
+if __name__ == '__main__':
+    session = Session()
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+            response = doctor() if 'doctor' in request else session.observe(request)
+            print(json.dumps(response, allow_nan=False, separators=(',', ':')), flush=True)
+        except Exception as error:
+            if os.getenv('MAGISTER_FIXTURE_DEBUG') and os.getenv('MAGISTER_FIXTURE'):
+                import traceback
+                traceback.print_exc()
+            code = str(error) if isinstance(error, RuntimeError) else 'PROVIDER_ERROR'
+            print(json.dumps(dict(error=code if code.isidentifier() and code.isupper() else 'PROVIDER_ERROR')), flush=True)

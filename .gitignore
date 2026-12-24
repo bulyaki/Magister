@@ -1,0 +1,15 @@
+/target/
+/models/
+/.venv/
+/.cargo-cache/
+/tmp/
+__pycache__/
+*.pyc
+.DS_Store
+/docs/input/
+/scripts/mac
+/scripts/local-mcp.json
+/qualified/
+/samples/
+/vision/
+/interactive/

@@ -1,0 +1,220 @@
+"""Isolated, self-changing fixture. Only sdk mode publishes semantic nodes."""
+import json
+import os
+import sys
+from pathlib import Path
+
+base = Path(os.environ['MAGISTER_FIXTURE'])
+base.mkdir(parents=True, exist_ok=True, mode=0o700)
+mode = sys.argv[1]
+assert mode in ('native', 'canvas', 'sdk')
+opened = False
+generation = 0
+labels = ['Export', 'Project JSON']
+boxes = [(50, 40, 210, 56), (50, 115, 280, 56)]
+
+
+def publish(handle, scale=1):
+    global generation
+    generation += 1
+    data = dict(version=1, pid=os.getpid(), handle=handle, mode=mode,
+                scale=scale, size=[round(540*scale),round(290*scale)], sequence=generation)
+    if mode == 'sdk':
+        data['items'] = [
+            dict(key='file.export' if i == 0 else 'export.project',
+                 role='button' if i == 0 else 'menuItem', name=labels[i],
+                 box=[round(v*scale) for v in box], enabled=True, visible=True,
+                 **({'expanded': opened} if i == 0 else {}))
+            for i, box in enumerate(boxes) if i == 0 or opened]
+    tmp = base / 'seed.tmp'
+    tmp.write_text(json.dumps(data), encoding='utf8')
+    tmp.replace(base / 'surface.json')
+
+
+def signal():
+    global opened
+    if (base/'stop').exists():
+        sys.exit()
+    value = (base/'open').exists()
+    if value != opened:
+        opened = value
+        return True
+    return False
+
+
+if sys.platform == 'darwin':
+    import AppKit as A
+
+    class Surface(A.NSView):
+        def isFlipped(self):
+            return True
+
+        def drawRect_(self, rect):
+            A.NSColor.whiteColor().setFill()
+            A.NSRectFill(self.bounds())
+            if mode != 'native':
+                for label, (x, y, w, h) in zip(labels[:1+opened], boxes):
+                    A.NSColor.colorWithCalibratedWhite_alpha_(0.90, 1).setFill()
+                    A.NSRectFill(((x, y), (w, h)))
+                    style = {A.NSFontAttributeName: A.NSFont.systemFontOfSize_(26),
+                             A.NSForegroundColorAttributeName: A.NSColor.blackColor()}
+                    A.NSString.stringWithString_(label).drawAtPoint_withAttributes_((x+24, y+11), style)
+
+        def poll_(self, timer):
+            if (base/'stop').exists():
+                A.NSApp.stop_(None)
+                A.NSApp.abortModal()
+                os._exit(0)
+            if signal() or not generation:
+                if buttons:
+                    buttons[1].setHidden_(not opened)
+                    A.NSAccessibilityPostNotification(window, A.NSAccessibilityLayoutChangedNotification)
+                self.setNeedsDisplay_(True)
+                self.displayIfNeeded()
+                window.flushWindow()
+                publish(window.windowNumber(), window.backingScaleFactor())
+
+    app = A.NSApplication.sharedApplication()
+    app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
+    window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        ((140, 220), (540, 290)), A.NSWindowStyleMaskBorderless, A.NSBackingStoreBuffered, False)
+    window.setTitle_('StudioDemo')
+    window.setHasShadow_(False)
+    view = Surface.alloc().initWithFrame_(((0, 0), (540, 290)))
+    window.setContentView_(view)
+    buttons = []
+    if mode == 'native':
+        for i, (x, y, w, h) in enumerate(boxes):
+            b = A.NSButton.alloc().initWithFrame_(((x, y), (w, h)))
+            b.setTitle_(labels[i])
+            b.setBezelStyle_(A.NSBezelStyleRegularSquare)
+            b.setBordered_(True)
+            b.setButtonType_(A.NSButtonTypeMomentaryPushIn)
+            b.setAppearance_(A.NSAppearance.appearanceNamed_(A.NSAppearanceNameAqua))
+            b.setFont_(A.NSFont.systemFontOfSize_(23))
+            b.setAccessibilityIdentifier_('control'+str(i))
+            if i:
+                b.setAccessibilityRole_(A.NSAccessibilityMenuItemRole)
+            b.setHidden_(bool(i))
+            view.addSubview_(b)
+            buttons.append(b)
+    window.orderFrontRegardless()
+    A.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+        .04, view, 'poll:', None, True)
+    app.run()
+elif sys.platform == 'win32':
+    import clr
+    import ctypes
+    ctypes.windll.user32.SetProcessDPIAware()
+    clr.AddReference('System.Windows.Forms')
+    clr.AddReference('System.Drawing')
+    from System.Windows.Forms import (Form, Button, Application, Timer, FormBorderStyle, AccessibleRole)
+    from System.Drawing import Font, Brushes, Color, Size, Rectangle, PointF
+    window = Form()
+    window.Text = 'StudioDemo'
+    window.FormBorderStyle = getattr(FormBorderStyle, 'None')
+    window.ClientSize = Size(540, 290)
+    window.BackColor = Color.White
+    font = Font('Segoe UI', 17)
+    buttons = []
+    if mode == 'native':
+        for i, box in enumerate(boxes):
+            b = Button()
+            b.Name, b.Text, b.Font = 'control'+str(i), labels[i], font
+            b.Bounds = Rectangle(*box)
+            b.Visible = not i
+            if i:
+                b.AccessibleRole = AccessibleRole.MenuItem
+            window.Controls.Add(b)
+            buttons.append(b)
+    else:
+        def render(graphics):
+            graphics.Clear(Color.White)
+            for label, box in zip(labels[:1+opened], boxes):
+                graphics.FillRectangle(Brushes.Gainsboro, Rectangle(*box))
+                graphics.DrawString(label, font, Brushes.Black, PointF(box[0]+20, box[1]+10))
+        def draw(sender, event):
+            render(event.Graphics)
+        window.Paint += draw
+
+    def tick(sender, event):
+        if (base/'stop').exists():
+            window.Close()
+        elif signal() or not generation:
+            if buttons:
+                buttons[1].Visible = opened
+            if not generation:
+                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(window.Handle.ToInt64()), 4)
+            window.Refresh()
+            if mode == 'canvas' and not ctypes.windll.user32.IsWindowVisible(window.Handle.ToInt32()):
+                from System.Drawing import Bitmap, Graphics
+                from System.Drawing.Imaging import ImageFormat
+                bitmap = Bitmap(540, 290)
+                try:
+                    graphics = Graphics.FromImage(bitmap)
+                    try:
+                        render(graphics)
+                    finally:
+                        graphics.Dispose()
+                    tmp = base/'render.tmp'
+                    bitmap.Save(str(tmp), ImageFormat.Png)
+                    tmp.replace(base/'render.png')
+                finally:
+                    bitmap.Dispose()
+            publish(window.Handle.ToInt64())
+
+    timer = Timer()
+    timer.Interval = 40
+    timer.Tick += tick
+    timer.Start()
+    Application.Run(window)
+else:
+    import gi
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gtk, GLib, Atk
+    win = Gtk.Window(title='StudioDemo')
+    win.set_decorated(False)
+    win.set_default_size(540, 290)
+    panel = Gtk.Fixed()
+    win.add(panel)
+    buttons = []
+    if mode == 'native':
+        for i, (x, y, w, h) in enumerate(boxes):
+            b = Gtk.Button(label=labels[i])
+            b.set_size_request(w, h)
+            if i:
+                b.get_accessible().set_role(Atk.Role.MENU_ITEM)
+            panel.put(b, x, y)
+            buttons.append(b)
+    else:
+        area = Gtk.DrawingArea()
+        area.set_size_request(540, 290)
+
+        def paint(widget, ctx):
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.paint()
+            for label, box in zip(labels[:1+opened], boxes):
+                ctx.set_source_rgb(.9, .9, .9)
+                ctx.rectangle(*box)
+                ctx.fill()
+                ctx.set_source_rgb(0, 0, 0)
+                ctx.set_font_size(24)
+                ctx.move_to(box[0]+20, box[1]+35)
+                ctx.show_text(label)
+        area.connect('draw', paint)
+        panel.put(area, 0, 0)
+    win.show_all()
+    if buttons:
+        buttons[1].hide()
+
+    def poll():
+        if signal() or not generation:
+            if buttons:
+                buttons[1].set_visible(opened)
+            win.queue_draw()
+            surface = win.get_window()
+            publish(surface.get_xid() if hasattr(surface, 'get_xid') else 0, win.get_scale_factor())
+        return True
+
+    GLib.timeout_add(40, poll)
+    Gtk.main()

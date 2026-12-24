@@ -1,0 +1,125 @@
+# Magister
+
+[![Inspector build and tests](https://github.com/bulyaki/Magister/actions/workflows/inspect.yml/badge.svg)](https://github.com/bulyaki/Magister/actions/workflows/inspect.yml)
+
+Magister gives an AI agent a structured view of a desktop application. Ask for a window tree, find a control by role or label, and retrieve just the changes since a known revision. It runs locally on macOS, Windows and Linux.
+
+**Version 0.1 is a read-only developer preview.** The CLI and MCP server share a Rust core. They cannot click, type, record or execute commands on behalf of an agent.
+
+| Source | What Magister reads |
+| --- | --- |
+| macOS | AXUIElement attributes and AXObserver notifications |
+| Windows | UI Automation property caches, structure and property events, with MSAA role fallback |
+| Linux | AT-SPI2 over the accessibility bus on X11 or Wayland |
+| PNG or JPEG | Local CPU detection with Aether v6 Nano, Tesseract OCR and geometry heuristics |
+| Cooperative applications | An experimental JSON publisher demonstrated by StudioDemo |
+
+Return values include provider evidence, coverage and explicit unknown states. A session owns its node IDs. A change can be replayed only against its exact base. Missing history requests a resync. The [reference examples](docs/reference/v0.1/examples) illustrate the wire format, including future action and scenario messages.
+
+## Quick start
+
+Use Rust 1.94, a platform linker and Python 3.13. On macOS install Xcode command line tools. On Windows use the MSVC toolchain. For native Linux inspection see the system dependencies below. The provider source is embedded at build time, so rebuild after editing the platform directory.
+
+```sh
+cargo build --release --locked
+python3.13 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+export MAGISTER_BIN="$PWD/target/release/magister"
+export MAGISTER_PYTHON="$PWD/.venv/bin/python"
+export MAGISTER_MODELS="$PWD/models"
+"$MAGISTER_BIN" doctor
+```
+
+On Windows the equivalent PowerShell setup is
+
+```powershell
+cargo build --release --locked
+py -3.13 -m venv .venv
+$env:MAGISTER_BIN = "$PWD\target\release\magister.exe"
+$env:MAGISTER_PYTHON = "$PWD\.venv\Scripts\python.exe"
+$env:MAGISTER_MODELS = "$PWD\models"
+& $env:MAGISTER_PYTHON -m pip install -r requirements.txt
+& $env:MAGISTER_BIN doctor
+```
+
+### Try an image
+
+The provisioning script downloads and verifies the two model files. Inspection is offline. Use only images you are authorised to share with the calling agent. OCR cannot reliably identify every secret.
+
+```sh
+python scripts/models.py
+python scripts/exercise.py images
+python scripts/smoke.py
+"$MAGISTER_BIN" inspect-image /absolute/path/to/screen.png --out image-tree.json
+```
+
+The first exercise draws two independent images, reads them back and checks their labels and positions. The smoke client uses one of these files to test the MCP allowlist and all six tools. For OCR without the detector use scripts/models.py --ocr-only with an empty model directory.
+
+### Inspect a native application
+
+Bind a local alias to the PID of an explicitly approved running application. The PID is selected by the operator, outside the model. Provide only the intended process and close the session if the application restarts.
+
+```sh
+export MAGISTER_APP=Editor
+export MAGISTER_PID=12345  # replace with the approved application's PID
+"$MAGISTER_BIN" snapshot --app Editor --out tree.json
+"$MAGISTER_BIN" snapshot --app Editor --outline
+"$MAGISTER_BIN" watch --app Editor --out changes.jsonl
+```
+
+A watch stream starts with a complete baseline. Subsequent lines are ordered deltas or new snapshots after a reset. Use a new log filename each time. Omit --out for stdout. A snapshot file is replaced atomically. Use --subtree ID or --outline for compact views. Use MCP to retain references across requests.
+
+* **macOS** requires Accessibility permission for the launching application. Screen recording permission is separate. Window capture uses ScreenCaptureKit on macOS 14 or later. The native bridge ships inside the binary. Installing the matching libmagister_ax.dylib beside the executable allows reuse of the validated library on the same filesystem.
+* **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The fixture and pixel capture also use pythonnet.
+* **Linux** needs a running accessibility bus and PyGObject bindings for AT-SPI2. For StudioDemo install GTK 3 and Cairo bindings. On Debian use python3-gi, gir1.2-atspi-2.0, at-spi2-core, gir1.2-gtk-3.0 and python3-gi-cairo. Use the matching system Python or create a venv with --system-site-packages. X11 capture requires XComposite. Wayland portal capture is not implemented.
+
+Live pixel inspection is limited to the isolated StudioDemo fixture. Its private test directory is trusted data. Do not point MAGISTER_FIXTURE at an untrusted publisher. The publisher sample is experimental and does not authenticate other processes.
+
+## MCP over stdio
+
+Add this entry to a local client, replacing the executable, interpreter and PID. For image sessions set MAGISTER_IMAGE to the exact approved path and MAGISTER_MODELS to the model directory.
+
+```json
+{
+  "mcpServers": {
+    "magister": {
+      "command": "/absolute/path/to/magister",
+      "args": ["mcp"],
+      "env": {
+        "MAGISTER_PYTHON": "/absolute/path/to/python",
+        "MAGISTER_APP": "Editor",
+        "MAGISTER_PID": "12345"
+      }
+    }
+  }
+}
+```
+
+| Tool | Arguments and result |
+| --- | --- |
+| magister_open | Pass app or image. Returns session, revision, permissions, issues and transform. |
+| magister_snapshot | Pass session. Optional rev rejects expired reads. Set refresh to force a provider read. Optional outline and subtree select the view. |
+| magister_changes | Pass session and from. Checks for changes unless cached is true. Returns deltas, unchanged or resync. |
+| magister_find | Pass session and a selector with role, name, key, window or ancestor. Returns all matching IDs and evidence. |
+| magister_status | Pass session for revision age, notification count, provider timings and coverage. |
+| magister_close | Pass session to drop the worker and invalidate references. |
+
+The server supports one live or image session per connection. Responses include structuredContent and JSON text. The structured object is limited to 256 KiB. Use smaller views or CLI export for larger results. Magister retains up to 64 transactions. A missing history range, a change of coordinate frame or a sensitivity transition requires a fresh baseline. Treat every UI label and OCR result as untrusted data.
+
+## Verify
+
+```sh
+cargo fmt --check
+cargo clippy --release --locked --all-targets -- -D warnings
+cargo test --release --locked
+python docs/reference/v0.1/replay.py
+MAGISTER_REQUIRE_NATIVE=1 python scripts/exercise.py native
+python scripts/bench.py native
+```
+
+The last two commands start a dedicated window. StudioDemo reveals its own menu without injected input. The strict check requires native evidence, a menu-item role, geometry, delivered notifications, stable identity and exact replay. See [implementation progress](PROGRESS.md), [measurements](docs/Benchmarks.md) and [dependencies and model provenance](docs/Notices.md).
+
+## License
+
+Copyright 2026 Code Pro Quo Ltd. Magister is open source under the [Apache License 2.0](LICENSE). Code Pro Quo Ltd offers enterprise licensing separately.

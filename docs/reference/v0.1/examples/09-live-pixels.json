@@ -1,0 +1,120 @@
+{
+  "schema": "magister/0.1",
+  "session": "s9",
+  "scope": "livepixels01",
+  "kind": "snapshot",
+  "origin": "live",
+  "rev": 9,
+  "observedMs": 420,
+  "coverage": "partial",
+  "issues": [
+    "inferred_hierarchy",
+    "visual_only"
+  ],
+  "spaces": [
+    {
+      "id": "p1",
+      "unit": "surface_px",
+      "width": 1440,
+      "height": 900,
+      "inputMapped": true
+    }
+  ],
+  "capabilities": {
+    "inspect": true,
+    "capture": true,
+    "semantic": false,
+    "pointer": true,
+    "keyboard": false,
+    "record": true
+  },
+  "root": {
+    "id": "surface",
+    "role": "window",
+    "space": "p1",
+    "box": [
+      0,
+      0,
+      1440,
+      900
+    ],
+    "visible": true,
+    "enabled": true,
+    "occluded": false,
+    "sensitive": false,
+    "sources": [
+      "system"
+    ],
+    "actions": [],
+    "children": [
+      {
+        "id": "r1",
+        "role": "region",
+        "space": "p1",
+        "box": [
+          8,
+          40,
+          1424,
+          68
+        ],
+        "visible": true,
+        "enabled": null,
+        "occluded": false,
+        "sensitive": false,
+        "sources": [
+          "vision"
+        ],
+        "actions": [],
+        "children": [
+          {
+            "id": "liveExport",
+            "role": "button",
+            "name": "Export",
+            "space": "p1",
+            "box": [
+              1280,
+              54,
+              120,
+              36
+            ],
+            "visible": true,
+            "enabled": true,
+            "occluded": false,
+            "sensitive": false,
+            "sources": [
+              "vision",
+              "ocr"
+            ],
+            "actions": [
+              "click"
+            ],
+            "children": [],
+            "confidence": 0.96,
+            "fieldSource": {
+              "name": "ocr",
+              "box": "vision",
+              "enabled": "vision",
+              "actions": "system",
+              "occluded": "system"
+            },
+            "inferred": [
+              "name",
+              "box",
+              "role",
+              "parent",
+              "enabled",
+              "actions"
+            ]
+          }
+        ],
+        "confidence": 0.84,
+        "inferred": [
+          "box",
+          "role",
+          "parent"
+        ]
+      }
+    ],
+    "name": "Project"
+  }
+}

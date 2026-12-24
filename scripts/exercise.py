@@ -1,0 +1,146 @@
+"""Launch only dedicated fixtures and verify observed transitions with the kit replayer."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from client import Client
+sys.path.insert(0, 'docs/reference/v0.1')
+import replay
+
+exe = os.getenv('MAGISTER_BIN', 'magister')
+
+
+@contextlib.contextmanager
+def fixture(mode):
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        os.environ['MAGISTER_FIXTURE'] = folder
+        p = subprocess.Popen([sys.executable, 'demo/studio.py', mode])
+        try:
+            for _ in range(150):
+                if (base/'surface.json').is_file():
+                    break
+                assert p.poll() is None
+                time.sleep(.04)
+            assert (base/'surface.json').exists()
+            time.sleep(.25)
+            yield base
+        finally:
+            (base/'stop').touch()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+def transition(base):
+    (base/'open').touch()
+    for _ in range(100):
+        if json.loads((base/'surface.json').read_bytes())['sequence'] > 1:
+            time.sleep(.2)
+            return
+        time.sleep(.04)
+    raise TimeoutError('studio did not change')
+
+
+def locate(state, name):
+    nodes, _ = replay.index(state)
+    return [n for n in nodes.values() if n.get('name') == name]
+
+
+def run(mode, dest):
+    with fixture(mode) as base:
+        c = Client()
+        watcher = None
+        try:
+            opened = c.call('open', app='StudioDemo')
+            sid = opened['session']
+            def call(tool, **args):
+                return c.call(tool, session=sid, **args)
+            before = call('snapshot')
+            assert len(locate(before, 'Export')) == 1 and not locate(before, 'Project JSON'), before
+            old = locate(before, 'Export')[0]
+            assert call('changes', **{'from':1})['kind'] == 'unchanged'
+            assert call('find', selector={'name':'Export'})['matches'][0]['id'] == old['id']
+            assert call('snapshot', subtree=old['id'])['root'] == old
+            assert call('status')['rev'] == 1
+            if mode == 'sdk':
+                watcher = subprocess.Popen([exe,'watch','--app','StudioDemo','--count','2'], stdout=subprocess.PIPE)
+                baseline = json.loads(watcher.stdout.readline())
+                assert locate(baseline, 'Export')
+            transition(base)
+            change = call('changes', **{'from':1})
+            after = call('snapshot')
+            print(mode, 'sources',old['sources'], 'coverage',opened['coverage'],'issues',opened['issues'],
+                  'ms',round(c.elapsed,3), 'change', change['kind'],flush=True)
+            assert len(locate(after, 'Project JSON')) == 1, after
+            if mode == 'native' and os.getenv('MAGISTER_REQUIRE_NATIVE'):
+                expected = {'darwin':'ax', 'win32':'uia', 'linux':'atspi'}[sys.platform]
+                assert old['sources'] == [expected] and old['role'] == 'button', old
+                item = locate(after, 'Project JSON')[0]
+                assert expected in item['sources'] and item['role'] == 'menuItem', item
+                assert 'visual_fallback' not in after['issues'] and not after['capabilities']['capture']
+                assert 'offscreen_window' not in after['issues']
+                for node, expected_y in [(old, 40), (item, 115)]:
+                    scale = after['spaces'][0]['width']/540
+                    assert abs(node['box'][0]/scale-50) <= 4 and abs(node['box'][1]/scale-expected_y) <= 4
+                status = call('status')
+                print('notifications', status['notifications'], 'transform', status['transform'],flush=True)
+                (dest/'native-status.json').write_text(json.dumps(status,indent=2)+'\n')
+                assert status['notifications'] > 0, status
+            if mode == 'sdk' or old['sources'] == ['uia']:
+                assert locate(after, 'Project JSON')[0]['role'] == 'menuItem'
+            assert locate(after,'Export')[0]['id'] == old['id']
+            assert change['kind'] == 'changes', (before,after)
+            assert replay.apply(before, change['deltas'][0]) == after
+            assert call('changes', **{'from':0,'cached':True})['kind'] == 'resync'
+            assert call('close')['closed']
+            assert c.request('tools/call',dict(name='magister_status',arguments={'session':sid}))['isError']
+            for suffix,value in [('live',before),('after',after),('delta',change['deltas'][0])]:
+                (dest/f'{mode}-{suffix}.json').write_text(json.dumps(value,indent=2)+'\n')
+            if watcher:
+                rest, _ = watcher.communicate(timeout=8)
+                assert watcher.returncode == 0 and len(rest.splitlines()) == 1
+                delta = json.loads(rest)
+                assert locate(replay.apply(baseline,delta),'Project JSON')
+                (dest/'changes.jsonl').write_bytes(json.dumps(baseline).encode()+b'\n'+rest)
+        finally:
+            c.stop()
+            if watcher and watcher.poll() is None:
+                watcher.kill()
+                watcher.wait()
+
+
+def images(dest):
+    from PIL import Image, ImageDraw, ImageFont
+    font = {'darwin':'/System/Library/Fonts/Supplemental/Arial.ttf',
+            'win32':'C:/Windows/Fonts/arial.ttf'}.get(sys.platform,'/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+    for ext,x,y,label in [('png',115,110,'Render Preview'),('jpg',1210,725,'Save Archive')]:
+        path = dest/('independent.'+ext)
+        image = Image.new('RGB',(1920,1080),'white')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((x,y,x+420,y+95),fill='#e2e8f0')
+        draw.text((x+35,y+22),label,font=ImageFont.truetype(font,40),fill='#102030')
+        image.save(path,quality=95)
+        out = dest/f'image-{ext}.json'
+        subprocess.run([exe,'inspect-image',path,'--out',out],check=True)
+        result = json.loads(out.read_bytes())
+        hits = locate(result,label)
+        assert len(hits) == 1 and abs(hits[0]['box'][0]-x)<80 and abs(hits[0]['box'][1]-y)<60, result
+        assert result['origin']=='image' and sum(result['capabilities'].values())==1
+        print(ext,label,hits[0]['box'],flush=True)
+
+
+if __name__=='__main__':
+    dest = Path(os.getenv('MAGISTER_SAMPLES','samples'))/sys.platform
+    dest.mkdir(exist_ok=True,parents=True)
+    for mode in sys.argv[1:] or ['images','native','canvas','sdk']:
+        if mode=='images':
+            images(dest)
+        else:
+            run(mode,dest)

@@ -1,0 +1,35 @@
+{
+  "columns": [
+    "bytes",
+    "p50_ms",
+    "p95_ms"
+  ],
+  "python": "3.12.14",
+  "results": {
+    "100 control snapshot": [
+      23970,
+      0.0958,
+      0.0968
+    ],
+    "1000 control snapshot": [
+      236041,
+      0.9999,
+      1.0376
+    ],
+    "5000 control snapshot": [
+      1192801,
+      5.0896,
+      5.1781
+    ],
+    "menu delta": [
+      875,
+      0.005,
+      0.0054
+    ],
+    "single field delta": [
+      174,
+      0.0019,
+      0.0019
+    ]
+  }
+}

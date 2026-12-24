@@ -1,0 +1,112 @@
+{
+  "schema": "magister/0.1",
+  "session": "s8",
+  "scope": "upload01",
+  "kind": "snapshot",
+  "origin": "image",
+  "rev": 1,
+  "observedMs": 0,
+  "coverage": "unknown",
+  "issues": [
+    "inferred_hierarchy",
+    "no_live_target"
+  ],
+  "spaces": [
+    {
+      "id": "p1",
+      "unit": "surface_px",
+      "width": 1440,
+      "height": 900,
+      "inputMapped": false
+    }
+  ],
+  "capabilities": {
+    "inspect": true,
+    "capture": false,
+    "semantic": false,
+    "pointer": false,
+    "keyboard": false,
+    "record": false
+  },
+  "root": {
+    "id": "img",
+    "role": "image",
+    "space": "p1",
+    "box": [
+      0,
+      0,
+      1440,
+      900
+    ],
+    "visible": true,
+    "enabled": null,
+    "occluded": null,
+    "sensitive": false,
+    "sources": [
+      "system"
+    ],
+    "actions": [],
+    "children": [
+      {
+        "id": "r1",
+        "role": "region",
+        "space": "p1",
+        "box": [
+          8,
+          40,
+          1424,
+          68
+        ],
+        "visible": true,
+        "enabled": null,
+        "occluded": null,
+        "sensitive": false,
+        "sources": [
+          "vision"
+        ],
+        "actions": [],
+        "children": [
+          {
+            "id": "v1",
+            "role": "button",
+            "name": "Export",
+            "space": "p1",
+            "box": [
+              1280,
+              54,
+              120,
+              36
+            ],
+            "visible": true,
+            "enabled": null,
+            "occluded": null,
+            "sensitive": false,
+            "sources": [
+              "vision",
+              "ocr"
+            ],
+            "actions": [],
+            "children": [],
+            "confidence": 0.81,
+            "fieldSource": {
+              "name": "ocr",
+              "box": "vision"
+            },
+            "inferred": [
+              "name",
+              "box",
+              "role",
+              "parent"
+            ]
+          }
+        ],
+        "confidence": 0.84,
+        "inferred": [
+          "box",
+          "role",
+          "parent"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+# Tested on CPython 3.13 arm64 macOS and x64 Windows.
+numpy==2.5.5
+Pillow==13.0.0
+tesserocr==2.13.0
+onnxruntime==1.32.0
+pyobjc-framework-ApplicationServices==13.1 ; sys_platform == 'darwin'
+pyobjc-framework-ScreenCaptureKit==13.1 ; sys_platform == 'darwin'
+pythonnet==3.2.1 ; sys_platform == 'win32'
+comtypes==1.5.1 ; sys_platform == 'win32'
+python-xlib==0.33 ; sys_platform == 'linux'

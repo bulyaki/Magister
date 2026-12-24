@@ -1,0 +1,310 @@
+{
+  "schema": "magister/0.1",
+  "session": "s7",
+  "scope": "editor01",
+  "kind": "snapshot",
+  "origin": "live",
+  "rev": 42,
+  "observedMs": 1294,
+  "coverage": "partial",
+  "issues": [
+    "unclassified_region"
+  ],
+  "spaces": [
+    {
+      "id": "p1",
+      "unit": "surface_px",
+      "width": 1440,
+      "height": 900,
+      "inputMapped": true
+    }
+  ],
+  "capabilities": {
+    "inspect": true,
+    "capture": true,
+    "semantic": true,
+    "pointer": true,
+    "keyboard": true,
+    "record": true
+  },
+  "root": {
+    "id": "desktop",
+    "role": "desktop",
+    "visible": true,
+    "enabled": true,
+    "occluded": false,
+    "sensitive": false,
+    "sources": [
+      "system"
+    ],
+    "actions": [],
+    "children": [
+      {
+        "id": "app1",
+        "role": "application",
+        "name": "Studio Demo",
+        "visible": true,
+        "enabled": true,
+        "occluded": false,
+        "sensitive": false,
+        "sources": [
+          "system"
+        ],
+        "actions": [],
+        "children": [
+          {
+            "id": "win1",
+            "role": "window",
+            "name": "Project",
+            "space": "p1",
+            "box": [
+              0,
+              0,
+              1440,
+              900
+            ],
+            "visible": true,
+            "enabled": true,
+            "occluded": false,
+            "sensitive": false,
+            "sources": [
+              "uia"
+            ],
+            "actions": [],
+            "children": [
+              {
+                "id": "bar1",
+                "role": "toolbar",
+                "name": "Transport",
+                "space": "p1",
+                "box": [
+                  8,
+                  40,
+                  1424,
+                  68
+                ],
+                "visible": true,
+                "enabled": true,
+                "occluded": false,
+                "sensitive": false,
+                "sources": [
+                  "uia"
+                ],
+                "actions": [],
+                "children": [
+                  {
+                    "id": "play1",
+                    "role": "button",
+                    "name": "Play",
+                    "space": "p1",
+                    "box": [
+                      24,
+                      54,
+                      68,
+                      36
+                    ],
+                    "visible": true,
+                    "enabled": true,
+                    "occluded": false,
+                    "sensitive": false,
+                    "sources": [
+                      "uia"
+                    ],
+                    "actions": [
+                      "click"
+                    ],
+                    "children": [],
+                    "key": "transport.play",
+                    "focused": false
+                  },
+                  {
+                    "id": "export1",
+                    "role": "button",
+                    "name": "Export",
+                    "space": "p1",
+                    "box": [
+                      1280,
+                      54,
+                      120,
+                      36
+                    ],
+                    "visible": true,
+                    "enabled": true,
+                    "occluded": false,
+                    "sensitive": false,
+                    "sources": [
+                      "uia",
+                      "sdk"
+                    ],
+                    "actions": [
+                      "click"
+                    ],
+                    "children": [],
+                    "key": "file.export",
+                    "expanded": true,
+                    "fieldSource": {
+                      "name": "uia",
+                      "box": "uia",
+                      "actions": "uia"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "pane1",
+                "role": "panel",
+                "name": "Stage",
+                "space": "p1",
+                "box": [
+                  8,
+                  120,
+                  1424,
+                  766
+                ],
+                "visible": true,
+                "enabled": true,
+                "occluded": false,
+                "sensitive": false,
+                "sources": [
+                  "uia",
+                  "sdk"
+                ],
+                "actions": [],
+                "children": [
+                  {
+                    "id": "obj1",
+                    "role": "handle",
+                    "name": "Source A",
+                    "space": "p1",
+                    "box": [
+                      300,
+                      306,
+                      26,
+                      26
+                    ],
+                    "visible": true,
+                    "enabled": true,
+                    "occluded": false,
+                    "sensitive": false,
+                    "sources": [
+                      "sdk"
+                    ],
+                    "actions": [
+                      "drag"
+                    ],
+                    "children": [],
+                    "key": "source.A"
+                  },
+                  {
+                    "id": "hint1",
+                    "role": "unknown",
+                    "name": "Pan",
+                    "space": "p1",
+                    "box": [
+                      712,
+                      298,
+                      93,
+                      40
+                    ],
+                    "visible": true,
+                    "enabled": null,
+                    "occluded": null,
+                    "sensitive": false,
+                    "sources": [
+                      "vision",
+                      "ocr"
+                    ],
+                    "actions": [],
+                    "children": [],
+                    "confidence": 0.82,
+                    "fieldSource": {
+                      "name": "ocr",
+                      "box": "vision"
+                    },
+                    "inferred": [
+                      "role",
+                      "name",
+                      "parent",
+                      "box"
+                    ]
+                  }
+                ],
+                "incomplete": true
+              },
+              {
+                "id": "popup1",
+                "role": "menu",
+                "name": "Export options",
+                "space": "p1",
+                "box": [
+                  1130,
+                  92,
+                  272,
+                  108
+                ],
+                "visible": true,
+                "enabled": true,
+                "occluded": false,
+                "sensitive": false,
+                "sources": [
+                  "uia"
+                ],
+                "actions": [],
+                "children": [
+                  {
+                    "id": "fmt1",
+                    "role": "menuItem",
+                    "name": "Project JSON",
+                    "space": "p1",
+                    "box": [
+                      1136,
+                      98,
+                      260,
+                      40
+                    ],
+                    "visible": true,
+                    "enabled": true,
+                    "occluded": false,
+                    "sensitive": false,
+                    "sources": [
+                      "uia"
+                    ],
+                    "actions": [
+                      "click"
+                    ],
+                    "children": [],
+                    "key": "export.project"
+                  },
+                  {
+                    "id": "fmt2",
+                    "role": "menuItem",
+                    "name": "Image",
+                    "space": "p1",
+                    "box": [
+                      1136,
+                      142,
+                      260,
+                      40
+                    ],
+                    "visible": true,
+                    "enabled": true,
+                    "occluded": false,
+                    "sensitive": false,
+                    "sources": [
+                      "uia"
+                    ],
+                    "actions": [
+                      "click"
+                    ],
+                    "children": [],
+                    "key": "export.image"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

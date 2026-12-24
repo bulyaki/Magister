@@ -1,0 +1,73 @@
+{
+  "schema": "magister/0.1",
+  "kind": "scenario",
+  "name": "Show the export options",
+  "app": "studio-demo",
+  "profiles": {
+    "test": {
+      "via": "physical",
+      "captureOnFailure": true
+    },
+    "demo": {
+      "via": "physical",
+      "fps": 30,
+      "pointerMs": 440,
+      "typingCps": 16,
+      "audio": "off"
+    }
+  },
+  "steps": [
+    {
+      "op": "wait",
+      "target": {
+        "window": "Project",
+        "role": "button",
+        "name": "Export"
+      },
+      "expect": {
+        "visible": true,
+        "enabled": true,
+        "expanded": false
+      },
+      "timeoutMs": 2500
+    },
+    {
+      "op": "click",
+      "target": {
+        "window": "Project",
+        "role": "button",
+        "name": "Export"
+      }
+    },
+    {
+      "op": "wait",
+      "target": {
+        "window": "Project",
+        "role": "menuItem",
+        "name": "Project JSON"
+      },
+      "expect": {
+        "visible": true,
+        "enabled": true
+      },
+      "timeoutMs": 1800
+    },
+    {
+      "op": "assert",
+      "target": {
+        "window": "Project",
+        "role": "button",
+        "name": "Export"
+      },
+      "expect": {
+        "expanded": true
+      },
+      "timeoutMs": 800
+    },
+    {
+      "op": "cue",
+      "label": "Choose an export format",
+      "holdMs": 1200
+    }
+  ]
+}

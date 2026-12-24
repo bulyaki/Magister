@@ -1,0 +1,220 @@
+use anyhow::{Context, Result, bail, ensure};
+use magister::{SCHEMA, Snapshot, Store};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+pub struct Worker {
+    child: Child,
+    rx: Receiver<Vec<u8>>,
+    _dir: TempDir,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Worker {
+    pub fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        #[cfg(target_os = "macos")]
+        {
+            // macOS validates each new Mach-O file on first load. Retain the
+            // previously validated inode when possible, without trusting a
+            // different library or requiring a writable installation directory.
+            const AX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmagister_ax.dylib"));
+            let name = "libmagister_ax.dylib";
+            let dest = dir.path().join(name);
+            let mut linked = false;
+            for base in [
+                std::env::current_exe()?
+                    .parent()
+                    .context("NO_INSTALL_DIR")?,
+                Path::new(env!("OUT_DIR")),
+            ] {
+                let source = base.join(name);
+                if source
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == AX.len() as u64)
+                    && std::fs::hard_link(&source, &dest).is_ok()
+                {
+                    if std::fs::read(&dest)?.as_slice() == AX {
+                        linked = true;
+                        break;
+                    }
+                    std::fs::remove_file(&dest)?;
+                }
+            }
+            if !linked {
+                std::fs::write(dest, AX)?;
+            }
+        }
+        for (name, src) in [
+            ("worker", include_str!("../platform/worker.py")),
+            ("vision", include_str!("../platform/vision.py")),
+            ("macos", include_str!("../platform/macos.py")),
+            ("windows", include_str!("../platform/windows.py")),
+            ("linux", include_str!("../platform/linux.py")),
+        ] {
+            std::fs::write(dir.path().join(format!("{name}.py")), src)?;
+        }
+        let python = std::env::var_os("MAGISTER_PYTHON").unwrap_or_else(|| {
+            if cfg!(windows) {
+                "python".into()
+            } else {
+                "python3".into()
+            }
+        });
+        let mut child = Command::new(python)
+            .args(["-B", "-u"])
+            .arg(dir.path().join("worker.py"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("PYTHON_UNAVAILABLE")?;
+        let mut stream = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            loop {
+                let mut buf = vec![];
+                if stream
+                    .by_ref()
+                    .take(64 * 1024 * 1024)
+                    .read_until(b'\n', &mut buf)
+                    .is_err()
+                    || buf.last() != Some(&b'\n')
+                    || tx.send(buf).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            rx,
+            _dir: dir,
+        })
+    }
+    pub fn request(&mut self, q: &Value) -> Result<Value> {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{q}")?;
+        let Ok(line) = self.rx.recv_timeout(Duration::from_secs(15)) else {
+            let _ = self.child.kill();
+            bail!("PROVIDER_STOPPED_OR_TIMEOUT")
+        };
+        let response: Value = serde_json::from_slice(&line).context("INVALID_PROVIDER_RESPONSE")?;
+        if let Some(code) = response["error"].as_str() {
+            bail!("{}", code)
+        }
+        Ok(response)
+    }
+}
+pub struct Session {
+    pub store: Store,
+    worker: Option<Worker>,
+    target: Value,
+    start: Instant,
+    seq: u64,
+    pub times: Value,
+    notifications: u64,
+}
+fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Result<Snapshot> {
+    ensure!(v.is_object(), "INVALID_PROVIDER_RESPONSE");
+    v["session"] = id.into();
+    v["scope"] = scope.into();
+    v["schema"] = SCHEMA.into();
+    v["rev"] = rev.into();
+    v["kind"] = "snapshot".into();
+    v["observedMs"] = (start.elapsed().as_millis() as i64).into();
+    let mut s: Snapshot = serde_json::from_value(v)?;
+    std::sync::Arc::make_mut(&mut s.root).redact(false);
+    Ok(s)
+}
+impl Session {
+    pub fn open(target: Value) -> Result<Self> {
+        let start = Instant::now();
+        let mut worker = Worker::new()?;
+        let live = target.get("app").is_some();
+        let mut r = worker.request(&target)?;
+        let t = Instant::now();
+        let s = decode(
+            r["snapshot"].take(),
+            &uuid::Uuid::new_v4().to_string(),
+            if live { "app" } else { "image" },
+            1,
+            start,
+        )?;
+        let store = Store::new(s, r["transform"].take())?;
+        let mut times = r["timings"].take();
+        times["commit"] = (t.elapsed().as_secs_f64() * 1000.).into();
+        Ok(Self {
+            worker: live.then_some(worker),
+            target,
+            store,
+            start,
+            seq: 0,
+            notifications: 0,
+            times,
+        })
+    }
+    pub fn refresh(&mut self, fresh: bool) -> Result<()> {
+        let Some(w) = self.worker.as_mut() else {
+            return Ok(());
+        };
+        self.target["fresh"] = fresh.into();
+        let mut r = w.request(&self.target)?;
+        self.notifications = r["notifications"].as_u64().unwrap_or(0);
+        self.times = r["timings"].take();
+        if r["unchanged"] == true {
+            return Ok(());
+        }
+        let t = Instant::now();
+        let s = self.store.read()?;
+        let snap = decode(
+            r["snapshot"].take(),
+            &s.session,
+            &s.scope,
+            s.rev,
+            self.start,
+        )?;
+        self.seq += 1;
+        self.store.observe(snap, self.seq, r["transform"].take())?;
+        self.times["commit"] = (t.elapsed().as_secs_f64() * 1000.).into();
+        Ok(())
+    }
+    pub fn view(&self, outline: bool, subtree: Option<&str>) -> Result<Value> {
+        let s = self.store.read()?;
+        if !outline && subtree.is_none() {
+            return Ok(serde_json::from_slice(self.store.bytes()?)?);
+        }
+        let n = match subtree {
+            Some(id) => s.root.get(id).context("UNKNOWN_NODE")?,
+            None => &s.root,
+        };
+        Ok(
+            json!({"kind":"view","session":s.session,"rev":s.rev,"root":if outline{n.outline()}else{serde_json::to_value(n)?}}),
+        )
+    }
+    pub fn status(&self) -> Result<Value> {
+        let s = self.store.read()?;
+        Ok(
+            json!({"session":s.session,"rev":s.rev,"observedMs":s.observed_ms,"ageMs":self.start.elapsed().as_millis() as i64-s.observed_ms,
+            "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications}),
+        )
+    }
+}
+pub fn granted_image(path: &str) -> Result<Value> {
+    let approved = std::env::var_os("MAGISTER_IMAGE").context("IMAGE_NOT_GRANTED")?;
+    ensure!(Path::new(path) == Path::new(&approved), "IMAGE_NOT_GRANTED");
+    let file = Path::new(&approved)
+        .canonicalize()
+        .context("IMAGE_NOT_GRANTED")?;
+    Ok(json!({"image":file}))
+}

@@ -1,0 +1,93 @@
+{
+  "schema": "magister/0.1",
+  "session": "s7",
+  "scope": "editor01",
+  "kind": "delta",
+  "rev": 42,
+  "observedMs": 1294,
+  "ops": [
+    {
+      "op": "set",
+      "id": "export1",
+      "fields": {
+        "expanded": true
+      }
+    },
+    {
+      "op": "insert",
+      "parent": "win1",
+      "index": 2,
+      "node": {
+        "id": "popup1",
+        "role": "menu",
+        "name": "Export options",
+        "space": "p1",
+        "box": [
+          1130,
+          92,
+          272,
+          108
+        ],
+        "visible": true,
+        "enabled": true,
+        "occluded": false,
+        "sensitive": false,
+        "sources": [
+          "uia"
+        ],
+        "actions": [],
+        "children": [
+          {
+            "id": "fmt1",
+            "role": "menuItem",
+            "name": "Project JSON",
+            "space": "p1",
+            "box": [
+              1136,
+              98,
+              260,
+              40
+            ],
+            "visible": true,
+            "enabled": true,
+            "occluded": false,
+            "sensitive": false,
+            "sources": [
+              "uia"
+            ],
+            "actions": [
+              "click"
+            ],
+            "children": [],
+            "key": "export.project"
+          },
+          {
+            "id": "fmt2",
+            "role": "menuItem",
+            "name": "Image",
+            "space": "p1",
+            "box": [
+              1136,
+              142,
+              260,
+              40
+            ],
+            "visible": true,
+            "enabled": true,
+            "occluded": false,
+            "sensitive": false,
+            "sources": [
+              "uia"
+            ],
+            "actions": [
+              "click"
+            ],
+            "children": [],
+            "key": "export.image"
+          }
+        ]
+      }
+    }
+  ],
+  "from": 41
+}

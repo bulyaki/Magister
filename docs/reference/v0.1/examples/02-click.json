@@ -1,0 +1,11 @@
+{
+  "schema": "magister/0.1",
+  "session": "s7",
+  "scope": "editor01",
+  "kind": "action",
+  "requestId": "req8",
+  "expectedRev": 41,
+  "target": "export1",
+  "verb": "click",
+  "via": "physical"
+}
