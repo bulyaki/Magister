@@ -63,6 +63,11 @@ impl Worker {
             ("vision", include_str!("../platform/vision.py")),
             ("macos", include_str!("../platform/macos.py")),
             ("windows", include_str!("../platform/windows.py")),
+            (
+                "linux_display",
+                include_str!("../platform/linux_display.py"),
+            ),
+            ("wayland", include_str!("../platform/wayland.py")),
             ("linux", include_str!("../platform/linux.py")),
         ] {
             std::fs::write(dir.path().join(format!("{name}.py")), src)?;
@@ -107,7 +112,17 @@ impl Worker {
     }
     pub fn request(&mut self, q: &Value) -> Result<Value> {
         writeln!(self.child.stdin.as_mut().unwrap(), "{q}")?;
-        let Ok(line) = self.rx.recv_timeout(Duration::from_secs(15)) else {
+        // Allow a user to choose a portal source during initial session setup.
+        let timeout = if cfg!(target_os = "linux")
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && q["app"] == "StudioDemo"
+            && q.get("fresh").is_none()
+        {
+            60
+        } else {
+            15
+        };
+        let Ok(line) = self.rx.recv_timeout(Duration::from_secs(timeout)) else {
             let _ = self.child.kill();
             bail!("PROVIDER_STOPPED_OR_TIMEOUT")
         };

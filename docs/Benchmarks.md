@@ -1,8 +1,36 @@
 # Inspector measurements
 
-24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These are local measurements, not service guarantees.
+24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
-## Canvas and subtree milestone
+## Complex canvas, Linux scale and popups
+
+StudioDemo draws Export, Validate, a coloured bar chart and a progress track. It exposes the same canvas metadata as the flat test. The inspector must read the live pixels. The benchmark rejects offscreen rendering, missing labels, flat segmentation and OCR-only fallback. A separate live check compares the complete OCR label list before and after Project JSON appears and verifies exact replay. The estimates describe partial visual coverage.
+
+| Release desktop | Pixels | Cold p50 / p95 / p99 ms | Fresh MCP p50 / p95 ms | CLI / MCP bytes | Flat cold p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M4 Pro, macOS 26.7 ARM64, ScreenCaptureKit | 1080 × 580 | 340.71 / 420.36 / 440.54 | 167.12 / 197.81 | 1775 / 3967 | 308.83 |
+| Ryzen 9 9950X, Windows x64, PrintWindow | 540 × 290 | 345.91 / 378.13 / 388.49 | 62.44 / 66.19 | 1542 / 3461 | 283.72 |
+| Debian 13 ARM64 VM, Xvfb and XComposite | 540 × 290 | 199.43 / 360.47 / 371.13 | 69.41 / 92.13 | 1908 / 4261 | 179.21 |
+| Same VM, private Sway portal and PipeWire | 540 × 290 | 237.94 / 274.85 / 301.49 | 87.00 / 107.09 | 1911 / 4267 | 271.40 |
+
+All 120 complex CLI launches in these isolated runs completed under 500 ms. With 30 trials, p99 is the maximum. A development run of the Wayland workload alongside other work on the host recorded 811.56 ms p95 and 965.76 ms maximum. The VM had four virtual CPUs. The [Wayland setup](../PROGRESS.md#wayland-capture) used a local shared-memory build of xdg-desktop-portal-wlr and a single test output. Session negotiation is included. Interactive picker time, first installation and general desktop workloads are unmeasured.
+
+### Forced complex refreshes
+
+100 timed snapshots per path after five warmups. Times cover client send through receipt of the last response byte. The provider phase p95 values below overlap. Each refresh reads live pixels. Each series ends with an edit and a delta check.
+
+| Desktop | Native ms | Capture ms | Detection ms | OCR ms |
+| --- | ---: | ---: | ---: | ---: |
+| Mac | 7.86 | 141.80 | 33.07 | 49.40 |
+| Windows | 6.60 | 18.07 | 31.32 | 44.32 |
+| Linux X11 | 10.60 | 4.80 | 67.70 | 78.00 |
+| Linux Sway | 5.03 | 32.88 | 65.95 | 70.00 |
+
+The previous Mac worker at 73990e5 measured 508.53 / 637.60 ms cold p50 / p95 on the new fixture. The new worker loads both verified models alongside the first native read, skips ONNX graph rewrites, bounds thread counts and overlaps detection with OCR on colour-rich frames. Tesseract receives grayscale bytes at logical resolution on high-density screens. Output boxes stay in surface pixels. A 50/100 live OCR threshold suppressed spurious chart labels on Mac and Windows. Faint text may be lost. Nested detections now retain identity on unchanged frames.
+
+Run `python scripts/exercise.py complex canvas` then `python scripts/bench.py complex canvas` with both models installed and a permitted capture path. On a compatible private Sway test host, prefix the commands with `bash scripts/portal-wayland.sh`. The [progress document](../PROGRESS.md) describes the test backend and scope checks.
+
+## Earlier flat canvas and subtree milestone at 73990e5
 
 | Desktop | Canvas pixels | Cold p50 / p95 / p99 ms | Fresh MCP p50 / p95 ms | Native cold p95 ms |
 | --- | ---: | ---: | ---: | ---: |

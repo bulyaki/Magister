@@ -52,22 +52,25 @@ def branch():
 
 
 @contextmanager
-def disposable():
+def disposable(extra=False):
     if sys.platform == 'darwin':
         import AppKit as A
-        url = A.NSURL.fileURLWithPath_('/System/Applications/Calculator.app')
+        name = 'Utilities/Grapher' if extra else 'Calculator'
+        url = A.NSURL.fileURLWithPath_('/System/Applications/'+name+'.app')
         prior = {p.processIdentifier() for p in A.NSWorkspace.sharedWorkspace().runningApplications()}
         app, error = A.NSWorkspace.sharedWorkspace().launchApplicationAtURL_options_configuration_error_(
-            url, A.NSWorkspaceLaunchNewInstance | A.NSWorkspaceLaunchWithoutActivation, {}, None)
+            url, A.NSWorkspaceLaunchNewInstance | A.NSWorkspaceLaunchWithoutActivation,
+            {A.NSWorkspaceLaunchConfigurationArguments: ['-ApplePersistenceIgnoreState', 'YES']}, None)
         assert app and app.processIdentifier() not in prior, error
         try:
-            yield app.processIdentifier(), 'Calculator', 'ax'
+            yield app.processIdentifier(), name, 'ax'
         finally:
             app.terminate()
     else:
         program, source = {
-            'win32': ([str(Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/charmap.exe')], 'uia'),
-            'linux': (['mousepad', '--disable-server'], 'atspi'),
+            'win32': ([str(Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32'/('iexpress.exe' if extra else 'charmap.exe'))], 'uia'),
+            'linux': (['zenity', '--question', '--text=Check preview', '--title=Compatibility']
+                      if extra else ['mousepad', '--disable-server'], 'atspi'),
         }[sys.platform]
         with subprocess.Popen(program, stdout=subprocess.DEVNULL) as app:
             try:
@@ -77,8 +80,8 @@ def disposable():
                     app.terminate()
 
 
-def application():
-    with disposable() as (pid, name, source):
+def application(extra=False):
+    with disposable(extra) as (pid, name, source):
         time.sleep(1.6)
         os.environ.update(MAGISTER_APP='Compatibility', MAGISTER_PID=str(pid))
         c = Client()
@@ -99,6 +102,53 @@ def application():
             hits = c.call('find', session=sid, selector={'name': item['name']})['matches']
             assert any(hit['id'] == item['id'] for hit in hits)
             assert c.call('snapshot', session=sid, subtree=item['id'])['root'] == item
+            c.call('close', session=sid)
+        finally:
+            c.stop()
+
+
+def popup():
+    # Bind only the process. No publisher metadata is available to the inspector.
+    with fixture('popup') as base:
+        pid = json.loads((base/'surface.json').read_bytes())['pid']
+        os.environ.update(MAGISTER_APP='DialogCheck', MAGISTER_PID=str(pid))
+        c = Client()
+        try:
+            sid = c.call('open', app='DialogCheck')['session']
+            before = c.call('snapshot', session=sid)
+            main, = locate(before, 'Export')
+            assert len(before['spaces']) == 1 and not locate(before, 'Use settings')
+            retired = set()
+            for opening in (True, False, True, False):
+                path = base/'open'
+                path.touch() if opening else path.unlink()
+                time.sleep(.35)
+                change = c.call('changes', session=sid, **{'from': before['rev']})
+                after = c.call('snapshot', session=sid)
+                controls = locate(after, 'Use settings')
+                print('popup', opening, change['kind'], len(after['spaces']), len(controls),
+                      after['issues'], flush=True)
+                assert change['kind'] == 'resync' and len(after['spaces']) == 1+int(opening)
+                assert not after['capabilities']['capture']
+                anchor, = locate(after, 'Export')
+                assert anchor['id'] == main['id'] and anchor['box'] == main['box']
+                if opening:
+                    item, = controls
+                    assert item['role'] == 'button' and item['space'] != anchor['space']
+                    if os.getenv('MAGISTER_MIXED_TEST'):
+                        assert 'unverified_scale' not in after['issues']
+                        sizes = {s['id']: s['width'] for s in after['spaces']}
+                        assert sizes[anchor['space']] == 540 and sizes[item['space']] == 600, sizes
+                    assert item['id'] not in retired and item['sources'] == main['sources']
+                    assert c.call('snapshot', session=sid, subtree=item['id'])['root'] == item
+                    retired.add(item['id'])
+                else:
+                    assert not controls
+                    for node in retired:
+                        r = c.request('tools/call', dict(name='magister_snapshot',
+                                      arguments=dict(session=sid, subtree=node)))
+                        assert r['isError'] and 'UNKNOWN_NODE' in str(r)
+                before = after
             c.call('close', session=sid)
         finally:
             c.stop()
@@ -168,10 +218,12 @@ def mixed():
             return json.loads((base/'surface.json').read_bytes())
         pid = info()['pid']
         assert info()['scale'] == 1
+        os.environ.update(MAGISTER_APP='ScaleCheck', MAGISTER_PID=str(pid))
         c = Client()
         try:
-            status = c.call('open', app='StudioDemo')
+            status = c.call('open', app='ScaleCheck')
             sid = status['session']
+            assert c.call('status', session=sid)['transform']['scaleSource'] == 'sway'
             before = c.call('snapshot', session=sid)
             old, = locate(before, 'Export')
             assert old['sources'] == ['atspi']
@@ -180,6 +232,7 @@ def mixed():
                 result = json.loads(subprocess.check_output(['swaymsg', '-r', cmd]))
                 assert result and result[0]['success']
                 wait_for(lambda: info()['scale'] == scale)
+                time.sleep(.24)
                 changes = c.call('changes', session=sid, **{'from': before['rev']})
                 after = c.call('snapshot', session=sid)
                 control, = locate(after, 'Export')
@@ -187,6 +240,7 @@ def mixed():
                 print('scale', status['transform'], changes['kind'], control['box'])
                 assert changes['kind'] == 'resync' and after['rev'] == before['rev']+1
                 assert control['id'] == old['id'] and status['transform']['scale'] == scale
+                assert status['transform']['scaleSource'] == 'sway' and 'unverified_scale' not in after['issues']
                 assert control['box'] == [v*scale for v in old['box']]
                 assert after['spaces'][0]['width'] == 540*scale
                 assert after['spaces'][0]['height'] == 290*scale
@@ -200,4 +254,4 @@ def mixed():
 if __name__ == '__main__':
     for check in sys.argv[1:]:
         {'branch': branch, 'application': application, 'mixed': mixed,
-         'geometry': geometry, 'displays': displays}[check]()
+         'geometry': geometry, 'displays': displays, 'popup': popup, 'extra': lambda: application(True)}[check]()

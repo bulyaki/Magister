@@ -101,22 +101,31 @@ def flat_panels(image, rows):
     return rows
 
 
+def detector():
+    if not (MODELS/'nano.onnx').exists():
+        return None
+    import onnxruntime as ort
+    opts = ort.SessionOptions()
+    # The exported detector already has a fixed, optimized inference graph.
+    # Avoid rerunning costly graph rewrites on every worker start.
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    opts.intra_op_num_threads = 4
+    opts.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    return ort.InferenceSession(str(verified('nano.onnx', NANO)), opts,
+                                providers=['CPUExecutionProvider'])
+
+
 class Engine:
     def __init__(self):
         verified('eng.traineddata', ENG)
         self.ocr = tess.PyTessBaseAPI(path=str(MODELS), lang='eng', psm=tess.PSM.SPARSE_TEXT)
         self.session = None
-        self.method = None
+        self.method = self.pending = None
 
     def detect(self, image):
-        if self.session is None and (MODELS/'nano.onnx').exists():
-            import onnxruntime as ort
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 4
-            opts.add_session_config_entry('session.intra_op.allow_spinning', '0')
-            self.session = ort.InferenceSession(str(verified('nano.onnx', NANO)), opts,
-                                                providers=['CPUExecutionProvider'])
-
+        if self.session is None:
+            self.session = self.pending.result() if self.pending else detector()
+            self.pending = None
         if not self.session:
             return []
         import numpy as np
@@ -129,7 +138,7 @@ class Engine:
         gamma = .6 + .4*np.clip((luma-70)/30, 0, 1)
         pixels = np.asarray(image.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)/255
         canvas = np.full((ch, cw, 3), 114/255, np.float32)
-        canvas[top:top+h, left:left+w] = pixels**gamma
+        canvas[top:top+h, left:left+w] = pixels if gamma == 1 else pixels**gamma
         logits, boxes = self.session.run(['logits', 'pred_boxes'],
                                           {'pixel_values': canvas.transpose(2, 0, 1)[None]})
         scores = 1/(1+np.exp(-np.clip(logits[0, :, 0], -50, 50)))
@@ -146,7 +155,11 @@ class Engine:
         return sorted(found, key=lambda b: area(b['box']))
 
     def text(self, image):
-        self.ocr.SetImage(image)
+        # Pass the raster directly. Pillow's encoded file path is unnecessary
+        # for an in-memory screenshot.
+        gray = image.convert('L')
+        buf = gray.tobytes()
+        self.ocr.SetImageBytes(buf, gray.width, gray.height, 1, gray.width)
         self.ocr.Recognize()
         it = self.ocr.GetIterator()
         rows = []
@@ -164,19 +177,51 @@ class Engine:
         self.ocr.Clear()
         return rows
 
-    def inspect(self, image, *, adaptive=False):
+    def inspect(self, image, *, adaptive=False, scale=1):
         start = time.perf_counter()
-        rows = self.text(image)
+        # Work in logical pixels for high-density screens. Keep the detector
+        # input and all reported rectangles in the original pixel space.
+        raster = image
+        if adaptive and 1 < scale <= 4:
+            raster = image.resize(tuple(max(1, round(v/scale)) for v in image.size),
+                                  Image.Resampling.BILINEAR)
+        def timed_detect():
+            began = time.perf_counter()
+            boxes = self.detect(image)
+            return boxes, (time.perf_counter()-began)*1000
+
+        future = None
+        if adaptive and image.resize((48, 32), Image.Resampling.NEAREST).getcolors(8) is None:
+            # This is a scheduling hint only. Flat segmentation must still
+            # account for every pixel, independent of this sample.
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=1)
+            future = pool.submit(timed_detect)
+            pool.shutdown(wait=False)
+        rows = self.text(raster)
         if not rows:
-            # Flatten pale control backgrounds that Tesseract treats as graphics.
-            rows = self.text(image.convert('L').point(lambda v: v if v < 190 else 255))
+            rows = self.text(raster.convert('L').point(lambda v: v if v < 190 else 255))
+        if adaptive:
+            # Sparse OCR can misread bars and icon strokes as short words.
+            # Avoid promoting low-confidence lines to live controls.
+            rows = [row for row in rows if row['confidence'] >= .5]
+        if raster is not image:
+            for row in rows:
+                x, y, w, h = row['box']
+                sx, sy = image.width/raster.width, image.height/raster.height
+                row['box'] = [round(x*sx), round(y*sy), round((x+w)*sx)-round(x*sx),
+                              round((y+h)*sy)-round(y*sy)]
         read = time.perf_counter()
         simple = flat_panels(image, rows) if adaptive else None
+        if future:
+            # Join before returning even if the segmentation was sufficient.
+            boxes, detection = future.result()
         if simple:
             self.method = 'flat_panels'
             return simple, dict(detection=0, ocr=(read-start)*1000,
                                 grouping=(time.perf_counter()-read)*1000)
-        boxes = self.detect(image)
+        if not future:
+            boxes, detection = timed_detect()
         self.method = 'onnx' if self.session else 'geometry_only'
         detected = time.perf_counter()
         nodes = []
@@ -204,5 +249,5 @@ class Engine:
             (parent['children'] if parent else nodes).append(n)
         # Reading order by horizontal band, then by left edge.
         nodes.sort(key=lambda n: (n['box'][1]//12, n['box'][0]))
-        return nodes, dict(detection=(detected-read)*1000, ocr=(read-start)*1000,
+        return nodes, dict(detection=detection, ocr=(read-start)*1000,
                            grouping=(time.perf_counter()-detected)*1000)

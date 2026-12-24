@@ -70,15 +70,33 @@ def owner(handle):
     return pid.value
 
 
-def main_window(pid):
+def app_windows(pid, parent=None):
     windows = []
 
     @ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def visit(handle, context):
-        if owner(handle) == pid and user.IsWindowVisible(wt.HWND(handle)) and not user.GetWindow(wt.HWND(handle), 4):
-            windows.append(handle)
+        if owner(handle) == pid and user.IsWindowVisible(wt.HWND(handle)):
+            if parent is None:
+                if not user.GetWindow(wt.HWND(handle), 4):
+                    windows.append(handle)
+            elif handle != parent:
+                current = user.GetWindow(wt.HWND(handle), 4)
+                seen = set()
+                while current and current not in seen:
+                    if current == parent:
+                        windows.append(handle)
+                        break
+                    if owner(current) != pid:
+                        break
+                    seen.add(current)
+                    current = user.GetWindow(wt.HWND(current), 4)
         return True
     user.EnumWindows(visit, 0)
+    return sorted(windows)
+
+
+def main_window(pid):
+    windows = app_windows(pid)
     if len(windows) != 1:
         raise RuntimeError('AMBIGUOUS_WINDOW' if windows else 'TARGET_GONE')
     return windows[0]
@@ -136,8 +154,8 @@ class Target:
                 or owner(self.hwnd) != self.pid):
             raise RuntimeError('TARGET_GONE')
 
-    def geometry(self):
-        handle = wt.HWND(self.hwnd)
+    def geometry(self, hwnd=None):
+        handle = wt.HWND(hwnd or self.hwnd)
         rect = (ct.c_long*4)()
         # The target may be DPI unaware, in which case GetDpiForWindow
         # reports 96 even after the compositor scales it on another monitor.
@@ -155,11 +173,16 @@ class Target:
         self.check()
         self.seen, pending = self.listener.take()
         geometry = self.geometry()
+        owned = app_windows(self.pid, self.hwnd)
         elements = {}
         remaining = 50000
         issues = [] if self.events else ['polling']
 
         def walk(el, depth):
+            if depth and el.CachedNativeWindowHandle in owned:
+                # A Win32 owned popup can also appear in the UIA raw tree.
+                # Read it once, in its own pixel space below.
+                return None
             nonlocal remaining
             remaining -= 1
             if depth > 64 or remaining < 0:
@@ -191,7 +214,7 @@ class Target:
                     except (COMError, OSError, ValueError):
                         issues.append('legacy_role_unavailable')
             if r.right > r.left and r.bottom > r.top:
-                n['box'] = uia_box(r, self.transform)
+                n['box'] = uia_box(r, mapping)
             if not n['sensitive']:
                 n['name'] = el.CachedName or ''
                 children = el.GetCachedChildren()
@@ -202,7 +225,10 @@ class Target:
                             n['children'].append(child)
             return n
 
-        if partial and self.events and geometry == getattr(self, 'previous', None):
+        if (partial and self.events and not owned and not getattr(self, 'owned', [])
+                and geometry == getattr(self, 'previous', None)):
+            mapping = self.transform
+
             def branch(node, depth, window):
                 live = self.elements[node['identity']].BuildUpdatedCache(self.cache)
                 return walk(live, depth)
@@ -221,7 +247,7 @@ class Target:
             elements.clear()
         root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
         bounds = root.CachedBoundingRectangle
-        self.transform = uia_transform(bounds, geometry[1])
+        mapping = uia_transform(bounds, geometry[1])
         tree = walk(root, 0)
         if not tree:
             raise RuntimeError('TARGET_CHANGED')
@@ -236,12 +262,26 @@ class Target:
                     if node:
                         tree['children'].append(node)
                 handle = user.GetWindow(wt.HWND(handle), 2)
+        roots, transforms = [tree], [mapping]
+        for hwnd in owned:
+            if owner(hwnd) != self.pid:
+                raise RuntimeError('STALE_FRAME')
+            initial = self.geometry(hwnd)
+            popup = self.api.ElementFromHandleBuildCache(hwnd, self.cache)
+            mapping = uia_transform(popup.CachedBoundingRectangle, initial[1])
+            child = walk(popup, 0)
+            if not child or owner(hwnd) != self.pid or initial != self.geometry(hwnd):
+                raise RuntimeError('STALE_FRAME')
+            roots.append(child)
+            transforms.append(mapping)
         self.check()
-        if geometry != self.geometry():
+        if owned != app_windows(self.pid, self.hwnd) or geometry != self.geometry():
             raise RuntimeError('STALE_FRAME')
+        self.transform = dict(windows=transforms) if owned else transforms[0]
+        self.owned = owned
         self.previous, self.elements = geometry, elements
         self.traversal = dict(reads=50000-remaining, reused=0)
-        return self.branches.install([tree], self.events and not issues), issues
+        return self.branches.install(roots, self.events and not issues and not owned), issues
 
     def capture(self):
         from PIL import Image

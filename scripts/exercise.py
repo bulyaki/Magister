@@ -79,6 +79,13 @@ def run(mode, dest):
             print(mode, 'sources',old['sources'], 'coverage',opened['coverage'],'issues',opened['issues'],
                   'ms',round(c.elapsed,3), 'change', change['kind'],flush=True)
             assert len(locate(after, 'Project JSON')) == 1, after
+            if mode == 'complex':
+                for tree, expected in [(before, {'Export', 'Validate'}),
+                                       (after, {'Export', 'Validate', 'Project JSON'})]:
+                    assert tree['capabilities']['capture'] and 'flat_panels' not in tree['issues']
+                    nodes, _ = replay.index(tree)
+                    labels = [n['name'] for n in nodes.values() if 'ocr' in n['sources']]
+                    assert sorted(labels) == sorted(expected), labels
             if mode == 'native' and os.getenv('MAGISTER_REQUIRE_NATIVE'):
                 expected = {'darwin':'ax', 'win32':'uia', 'linux':'atspi'}[sys.platform]
                 assert old['sources'] == [expected] and old['role'] == 'button', old

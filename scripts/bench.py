@@ -96,13 +96,18 @@ def live(mode):
         def cold():
             data = subprocess.check_output([exe,'snapshot','--app','StudioDemo'])
             assert b'Export' in data
-            if mode == 'canvas':
+            if mode in ('canvas', 'complex'):
                 assert b'"capture":true' in data and b'"ocr"' in data and b'fixture_offscreen_render' not in data
+            if mode == 'complex':
+                assert b'Validate' in data and b'flat_panels' not in data and b'geometry_only' not in data
             return len(data)
         trials('cold_'+mode+'_cli',30,cold)
         c = Client()
         try:
             status = c.call('open',app='StudioDemo')
+            if mode == 'complex':
+                assert status['timingsMs']['detection'] > 0
+                assert not {'flat_panels', 'geometry_only'}.intersection(status['issues'])
             sid = status['session']
             totals = []
             phases = {}

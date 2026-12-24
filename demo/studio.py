@@ -6,12 +6,31 @@ from pathlib import Path
 
 base = Path(os.environ['MAGISTER_FIXTURE'])
 base.mkdir(parents=True, exist_ok=True, mode=0o700)
-mode = sys.argv[1]
+complex_scene = sys.argv[1] == 'complex'
+popup_mode = sys.argv[1] == 'popup'
+mode = {'complex': 'canvas', 'popup': 'native'}.get(sys.argv[1], sys.argv[1])
 assert mode in ('native', 'canvas', 'sdk')
 opened = renamed = False
 generation = 0
 labels = ['Export', 'Project JSON']
 boxes = [(50, 40, 210, 56), (50, 115, 280, 56)]
+
+
+def controls():
+    yield from zip(labels[:1+opened], boxes)
+    if complex_scene:
+        yield 'Validate', (50, 200, 210, 56)
+
+
+def graphics_rects():
+    # Non-text geometry, unequal bar heights, coloured outlines and a track.
+    if complex_scene:
+        yield (0, 0, 540, 9), (31, 48, 78)
+        yield (334, 41, 176, 130), (224, 232, 245)
+        for i, height in enumerate((39, 61, 42, 90, 79, 100)):
+            yield (351+i*24, 153-height, 15, height), (38, 94+i*13, 163)
+        yield (334, 221, 176, 12), (211, 220, 238)
+        yield (334, 221, 108, 12), (46, 117, 181)
 
 
 def publish(handle, scale=1):
@@ -63,7 +82,10 @@ if sys.platform == 'darwin':
             A.NSColor.whiteColor().setFill()
             A.NSRectFill(self.bounds())
             if mode != 'native':
-                for label, (x, y, w, h) in zip(labels[:1+opened], boxes):
+                for (x, y, w, h), rgb in graphics_rects():
+                    A.NSColor.colorWithSRGBRed_green_blue_alpha_(*[v/255 for v in rgb], 1).setFill()
+                    A.NSRectFill(((x, y), (w, h)))
+                for label, (x, y, w, h) in controls():
                     A.NSColor.colorWithCalibratedWhite_alpha_(0.90, 1).setFill()
                     A.NSRectFill(((x, y), (w, h)))
                     style = {A.NSFontAttributeName: A.NSFont.systemFontOfSize_(26),
@@ -88,7 +110,16 @@ if sys.platform == 'darwin':
                 (base/'renamed').touch()
             if signal() or not generation:
                 if buttons:
-                    buttons[1].setHidden_(not opened)
+                    if popup_mode:
+                        if opened:
+                            window.addChildWindow_ordered_(panel, A.NSWindowAbove)
+                            panel.orderFrontRegardless()
+                        else:
+                            if panel.parentWindow():
+                                window.removeChildWindow_(panel)
+                            panel.orderOut_(None)
+                    else:
+                        buttons[1].setHidden_(not opened)
                     A.NSAccessibilityPostNotification(window, A.NSAccessibilityLayoutChangedNotification)
                 self.setNeedsDisplay_(True)
                 self.displayIfNeeded()
@@ -119,6 +150,14 @@ if sys.platform == 'darwin':
             b.setHidden_(bool(i))
             view.addSubview_(b)
             buttons.append(b)
+    if popup_mode:
+        panel = A.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((370, 300), (300, 150)), A.NSWindowStyleMaskTitled, A.NSBackingStoreBuffered, False)
+        panel.setTitle_('Options')
+        panel.setHidesOnDeactivate_(False)
+        choice = A.NSButton.alloc().initWithFrame_(((32, 47), (200, 46)))
+        choice.setTitle_('Use settings')
+        panel.contentView().addSubview_(choice)
     window.orderFrontRegardless()
     A.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
         .04, view, 'poll:', None, True)
@@ -151,12 +190,29 @@ elif sys.platform == 'win32':
     else:
         def render(graphics):
             graphics.Clear(Color.White)
-            for label, box in zip(labels[:1+opened], boxes):
+            from System.Drawing import SolidBrush
+            for rect, rgb in graphics_rects():
+                brush = SolidBrush(Color.FromArgb(*rgb))
+                try:
+                    graphics.FillRectangle(brush, Rectangle(*rect))
+                finally:
+                    brush.Dispose()
+            for label, box in controls():
                 graphics.FillRectangle(Brushes.Gainsboro, Rectangle(*box))
                 graphics.DrawString(label, font, Brushes.Black, PointF(box[0]+20, box[1]+10))
         def draw(sender, event):
             render(event.Graphics)
         window.Paint += draw
+
+    if popup_mode:
+        panel = Form()
+        panel.Text = 'Options'
+        panel.ClientSize = Size(300, 150)
+        panel.ShowInTaskbar = False
+        choice = Button()
+        choice.Text = 'Use settings'
+        choice.Bounds = Rectangle(32, 47, 200, 46)
+        panel.Controls.Add(choice)
 
     def tick(sender, event):
         if (base/'stop').exists():
@@ -166,7 +222,12 @@ elif sys.platform == 'win32':
             ctypes.windll.user32.NotifyWinEvent(0x800C, ctypes.c_void_p(buttons[0].Handle.ToInt64()), -4, 0)
             (base/'renamed').touch()
         elif signal() or not generation:
-            if buttons:
+            if popup_mode:
+                if opened:
+                    panel.Show(window)
+                else:
+                    panel.Hide()
+            elif buttons:
                 buttons[1].Visible = opened
             if not generation:
                 ctypes.windll.user32.ShowWindow(ctypes.c_void_p(window.Handle.ToInt64()), 4)
@@ -218,7 +279,11 @@ else:
         def paint(widget, ctx):
             ctx.set_source_rgb(1, 1, 1)
             ctx.paint()
-            for label, box in zip(labels[:1+opened], boxes):
+            for rect, rgb in graphics_rects():
+                ctx.set_source_rgb(*[v/255 for v in rgb])
+                ctx.rectangle(*rect)
+                ctx.fill()
+            for label, box in controls():
                 ctx.set_source_rgb(.9, .9, .9)
                 ctx.rectangle(*box)
                 ctx.fill()
@@ -232,6 +297,11 @@ else:
     if buttons:
         buttons[1].hide()
 
+    if popup_mode:
+        dialog = Gtk.Window(title='Options', transient_for=win)
+        dialog.set_default_size(300, 150)
+        choice = Gtk.Button(label='Use settings')
+        dialog.add(choice)
     previous_scale = None
 
     def poll():
@@ -241,7 +311,12 @@ else:
             (base/'renamed').touch()
         if signal() or win.get_scale_factor() != previous_scale:
             previous_scale = win.get_scale_factor()
-            if buttons:
+            if popup_mode:
+                if opened:
+                    dialog.show_all()
+                else:
+                    dialog.hide()
+            elif buttons:
                 buttons[1].set_visible(opened)
             win.queue_draw()
             surface = win.get_window()

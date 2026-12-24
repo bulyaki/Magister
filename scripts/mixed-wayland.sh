@@ -10,6 +10,7 @@ output HEADLESS-1 mode 1280x800 pos 0 0 scale 1
 output HEADLESS-2 mode 2560x1600 pos 1280 0 scale 2
 default_border none
 for_window [title="^StudioDemo$"] floating enable, move to output HEADLESS-1
+for_window [title="^Options$"] floating enable, move to output HEADLESS-2
 CONF
 sway -c "$runtime/sway.conf" >"$runtime/sway.log" 2>&1 &
 pid=$!
@@ -37,4 +38,4 @@ swaymsg -r -t get_outputs | python3 -c 'import json,sys
 outputs = {s["name"]: s["scale"] for s in json.load(sys.stdin)}
 print(outputs)
 assert outputs == {"HEADLESS-1": 1, "HEADLESS-2": 2}'
-python3 -u scripts/verify_live.py mixed "$@"
+MAGISTER_MIXED_TEST=1 python3 -u scripts/verify_live.py mixed "$@"

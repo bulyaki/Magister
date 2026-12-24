@@ -8,12 +8,21 @@ import sys
 import time
 from pathlib import Path
 
+# Tesseract and BLAS can each start their own thread team. Keep one
+# thread per task alongside the detector's explicitly bounded ORT pool.
+os.environ.setdefault('OMP_THREAD_LIMIT', '1')
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 clock = time.perf_counter
 
 
 def load_engine():
     import vision
     return vision.Engine()
+
+
+def load_detector():
+    import vision
+    return vision.detector()
 
 
 def platform_api():
@@ -123,20 +132,18 @@ class Session:
                 info = dict(pid=int(os.environ['MAGISTER_PID']), mode='native', sequence=1)
             else:
                 raise RuntimeError('TARGET_NOT_GRANTED')
+            if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
+                # Only model initialization runs concurrently. Neither task
+                # receives pixels, native handles or access to the other model.
+                from concurrent.futures import ThreadPoolExecutor
+                pool = ThreadPoolExecutor(max_workers=2)
+                self.loading = (pool.submit(load_engine), pool.submit(load_detector))
+                pool.shutdown(wait=False)
             if not self.target:
                 self.target = platform_api().Target(info)
                 self.info = info
             elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode')) or info['sequence'] < self.info['sequence']:
                 raise RuntimeError('TARGET_CHANGED')
-            if hasattr(self.target, 'set_scale'):
-                self.target.set_scale(info.get('scale'))
-            if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
-                # Only warm vision for the explicitly granted custom surface.
-                # Loading receives no frames. The main thread owns all later reads.
-                from concurrent.futures import ThreadPoolExecutor
-                pool = ThreadPoolExecutor(max_workers=1)
-                self.loading = pool.submit(load_engine)
-                pool.shutdown(wait=False)
             dirty = False
             if self.last and hasattr(self.target, 'pump'):
                 dirty = self.target.pump()
@@ -191,9 +198,13 @@ class Session:
         if image is not None:
             import vision
             if not self.engine:
-                self.engine = self.loading.result() if self.loading else load_engine()
+                if self.loading:
+                    self.engine = self.loading[0].result()
+                    self.engine.pending = self.loading[1]
+                else:
+                    self.engine = load_engine()
                 self.loading = None
-            nodes, metrics = self.engine.inspect(image, adaptive=fixture)
+            nodes, metrics = self.engine.inspect(image, adaptive=fixture, scale=transform.get('scale', 1))
             if self.engine.method != 'onnx':
                 issues.append(self.engine.method)
             times.update(metrics)
@@ -201,8 +212,8 @@ class Session:
             known = list(walk(dest['children']))
             previous = self.visual if transform == getattr(self, 'transform', None) else {}
             self.visual = {}
-            labels = collections.Counter(n.get('name') for n in nodes)
-            for n in nodes:
+            labels = collections.Counter(n.get('name') for n in walk(nodes))
+            for n in walk(nodes):
                 # Retain the original estimate for an unchanged, visually stable crop.
                 x, y, w, h = n['box']
                 # A detector may alternate between a label and its enclosing
@@ -222,6 +233,7 @@ class Session:
                 n['identity'] = key
                 self.visual[key] = dict(name=n.get('name'), role=n['role'], box=n['box'], confidence=n['confidence'],
                                         thumb=image.crop((x,y,x+w,y+h)).convert('L').resize((24,12)).tobytes())
+            for n in nodes:
                 if not any(k.get('box') and vision.overlap(k['box'], n['box']) > .75*vision.area(n['box'])
                            and k.get('name') == n.get('name') for k in known):
                     dest['children'].append(n)

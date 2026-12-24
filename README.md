@@ -72,9 +72,15 @@ A watch stream starts with a complete baseline. Subsequent lines are ordered del
 
 * **macOS** requires Accessibility permission for the launching application. Screen recording permission is separate. Window capture uses ScreenCaptureKit on macOS 14 or later. The native bridge ships inside the binary. Installing the matching libmagister_ax.dylib beside the executable allows reuse of the validated library on the same filesystem.
 * **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The WinForms fixture uses pythonnet. The provider uses GDI for window capture.
-* **Linux** needs a running accessibility bus and PyGObject bindings for AT-SPI2. For StudioDemo install GTK 3 and Cairo bindings. On Debian use python3-gi, gir1.2-atspi-2.0, at-spi2-core, gir1.2-gtk-3.0 and python3-gi-cairo. Use the matching system Python or create a venv with --system-site-packages. X11 capture requires XComposite. Wayland portal capture is not implemented.
+* **Linux** needs a running accessibility bus and PyGObject bindings for AT-SPI2. For StudioDemo install GTK 3 and Cairo bindings. On Debian use python3-gi, gir1.2-atspi-2.0, at-spi2-core, gir1.2-gtk-3.0 and python3-gi-cairo. Use the matching system Python or create a venv with --system-site-packages. X11 uses python-xlib for scale discovery and XComposite for window capture. On Wayland, Magister queries Sway for each window or uses GDK's monitor scale when all outputs agree. Check `transform` and `unverified_scale` before relying on pixel coordinates.
 
 Live pixel inspection is limited to the isolated StudioDemo fixture. Its private test directory is trusted data. Do not point MAGISTER_FIXTURE at an untrusted publisher. The publisher sample is experimental and does not authenticate other processes.
+
+### Inspect a custom canvas
+
+With both models installed, run `python scripts/exercise.py complex` to check a live chart, its labels and an edit. Use `python scripts/bench.py complex` for timings on a noninteractive capture path. This benchmark starts 30 sessions and would prompt repeatedly on an interactive Wayland desktop.
+
+On Wayland, use a running [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), PipeWire and GStreamer. Debian packages include xdg-desktop-portal, a desktop-specific backend, pipewire, wireplumber, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base and gstreamer1.0-pipewire. Check `magister doctor` for `portalWindow`. Select **only the StudioDemo window** when prompted. Cancel if it is absent. The portal identifies the selected stream, but Magister cannot independently establish ownership of a different window with identical dimensions. A desktop with only monitor sharing returns `PORTAL_SOURCE_UNSUPPORTED`. See [qualification limits](PROGRESS.md) for the isolated Sway test.
 
 ## MCP over stdio
 
@@ -115,10 +121,11 @@ cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 python docs/reference/v0.1/replay.py
 MAGISTER_REQUIRE_NATIVE=1 python scripts/exercise.py native
+python scripts/verify_live.py popup
 python scripts/bench.py native
 ```
 
-The last two commands start a dedicated window. StudioDemo reveals its own menu without injected input. The strict check requires native evidence, a menu-item role, geometry, delivered notifications, stable identity and exact replay. See [implementation progress](PROGRESS.md), [measurements](docs/Benchmarks.md) and [dependencies and model provenance](docs/Notices.md).
+The last three commands start a dedicated window. StudioDemo reveals its own menu without injected input. The strict check requires native evidence, a menu-item role, geometry, delivered notifications, stable identity and exact replay. See [implementation progress](PROGRESS.md), [measurements](docs/Benchmarks.md) and [dependencies and model provenance](docs/Notices.md).
 
 ## License
 
