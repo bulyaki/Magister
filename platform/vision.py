@@ -126,6 +126,54 @@ def bar_graph(image, row):
     return len(ink) >= 3 and len(heights) >= 3 and len(baselines) == 1
 
 
+def caption_crop(gray, box):
+    """Isolate one short caption inside a detector-proposed flat control."""
+    x, y, w, h = box
+    if not 12 <= h <= 180 or not 1.25*h < w <= min(15*h, 720):
+        return None
+    pixels = gray.load()
+    cx, cy = x+w//2, y+h//2
+
+    def span(u, v, dx, dy, limit):
+        # Measure in both directions until the first edge or colour change.
+        tone = pixels[u, v]
+        def extent(step):
+            for i in range(1, limit+1):
+                a, b = u+i*step*dx, v+i*step*dy
+                if not (0 <= a < gray.width and 0 <= b < gray.height) or abs(pixels[a, b]-tone) > 4:
+                    return i-1
+            return limit
+        before = extent(-1)
+        return before+1+extent(1), -before, tone
+
+    # Thin controls often have detector boxes several pixels too tall. Probe
+    # the margins on both sides of the text, then just inside the top/bottom.
+    height, dy, tone = max(span(cx+i*w//20, cy, 0, 1, h) for i in (-6, -5, -4, 4, 5, 6))
+    if not max(8, .3*h) <= height <= 1.2*h:
+        return None
+    top = cy+dy
+    width, dx, bg = max(span(cx, top+i*(height-1)//8, 1, 0, w) for i in (1, 7))
+    if not .62*w <= width <= 1.2*w or abs(bg-tone) > 4:
+        return None
+    left = cx+dx
+    # Normalize both polarities, drop the rounded border and give Tesseract
+    # a white margin around the glyphs. Keep coordinates in original pixels.
+    crop = gray.crop((left+2, top+1, left+width-2, top+height-1))
+    ink = crop.point([max(0, abs(v-bg)-8) for v in range(256)])
+    rect = ink.point(lambda v: 255 if v > 36 else 0).getbbox()
+    if not rect or ink.getextrema()[1] < 48:
+        return None
+    u, v, r, b = rect
+    if r-u < 5 or b-v < 5 or r-u > (b-v)*20:
+        return None
+    from PIL import ImageOps
+    text = ImageOps.invert(ImageOps.autocontrast(ink.crop(rect)))
+    factor = max(1, min(4, 24/text.height))
+    if factor > 1:
+        text = text.resize((round(text.width*factor), round(text.height*factor)), Image.Resampling.BICUBIC)
+    return [left, top, width, height], ImageOps.expand(text, 10, fill=255)
+
+
 class Engine:
     def __init__(self, loading=None):
         if loading:
@@ -197,6 +245,52 @@ class Engine:
                 break
         self.ocr.Clear()
         return rows
+
+    def recover_captions(self, gray, boxes, rows, nodes):
+        # Only replace a weak, merged page line if separate, higher-confidence
+        # captions confirm at least two controls inside it.
+        merged = {}
+        panels = []
+        previous = self.ocr.GetPageSegMode()
+        self.ocr.SetPageSegMode(tess.PSM.SINGLE_LINE)
+        try:
+            for node in boxes[:64]:
+                if 'name' in node or node['children']:
+                    continue
+                candidate = caption_crop(gray, node['box'])
+                if candidate is None:
+                    continue
+                panel, crop = candidate
+                if any(overlap(panel, other) >= .5*min(area(panel), area(other)) for other in panels):
+                    continue
+                conflicts = [r for r in rows if overlap(panel, r['box']) >= .5*min(area(panel), area(r['box']))]
+                if conflicts:
+                    if len(conflicts) != 1:
+                        continue
+                    row = conflicts[0]
+                    if (row['confidence'] >= .5 or row['box'][2] < 2*panel[2]
+                            or row['role'] != 'text' or row not in nodes):
+                        continue
+                lines = self.text(crop)
+                if len(lines) != 1 or lines[0]['confidence'] < .6:
+                    continue
+                line = lines[0]
+                if sum(c.isalnum() for c in line['name']) < 2:
+                    continue
+                panels.append(panel)
+                key = id(conflicts[0]) if conflicts else None
+                merged.setdefault(key, []).append((node, panel, line))
+        finally:
+            self.ocr.SetPageSegMode(previous)
+        for key, captions in merged.items():
+            if key is not None:
+                if len(captions) < 2:
+                    continue
+                nodes[:] = [n for n in nodes if id(n) != key]
+            for node, panel, line in captions:
+                node.update(box=panel, name=line['name'], role='button', sources=['vision', 'ocr'],
+                            confidence=min(node['confidence'], line['confidence']))
+                node['inferred'].append('name')
 
     def inspect(self, image, *, adaptive=False, scale=1, cache=True):
         if not adaptive or not cache:
@@ -288,6 +382,12 @@ class Engine:
                 if panel:
                     row.update(box=panel, role='button', confidence=min(.5, row['confidence']))
                 nodes.append(row)
+        recovery = 0
+        if len(boxes) >= 4 and len(rows)*2 < len(boxes):
+            began = time.perf_counter()
+            self.recover_captions(gray if gray is not None else image.convert('L'), boxes, rows, nodes)
+            recovery = time.perf_counter()-began
+            boxes.sort(key=lambda n: area(n['box']))
         for i, n in enumerate(boxes):
             b = n['box']
             parent = next((p for p in boxes[i+1:] if area(p['box']) > 1.3*area(b)
@@ -295,5 +395,5 @@ class Engine:
             (parent['children'] if parent else nodes).append(n)
         # Reading order by horizontal band, then by left edge.
         nodes.sort(key=lambda n: (n['box'][1]//12, n['box'][0]))
-        return nodes, dict(detection=detection, ocr=(read-start)*1000,
-                           grouping=(time.perf_counter()-detected)*1000)
+        return nodes, dict(detection=detection, ocr=(read-start+recovery)*1000,
+                           grouping=(time.perf_counter()-detected-recovery)*1000)

@@ -37,8 +37,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi python3-xlib gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core dbus-x11 xvfb xauth
+          sudo apt-get install -y python3-gi python3-gi-cairo python3-xlib gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core dbus-x11 xvfb xauth
           export MAGISTER_BIN="$PWD/target/release/magister" MAGISTER_PYTHON=/usr/bin/python3
           export MAGISTER_REQUIRE_NATIVE=1 GTK_MODULES=gail:atk-bridge GDK_BACKEND=x11
           dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/exercise.py native
           dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/verify_live.py branch popup portal_bounds
+          if [[ "${{ matrix.os }}" == ubuntu-24.04 ]]; then
+            MAGISTER_PYTHON="$(command -v python)" dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/verify_live.py canvas_cli
+          fi

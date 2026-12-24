@@ -4,6 +4,14 @@
 
 ## Current milestone
 
+**Linux X11 met the cold p95 goal in three consecutive runs.** With three CPU competitors on four vCPUs, 89/90 cold starts completed below 500 ms. Batch p95 was 387.73, 490.33 and 441.49 ms. The slowest start took 624.99 ms. [Measurements and method](docs/Benchmarks.md#linux-cold-inspection-under-contention) include the missed development runs. The new one-shot canvas path avoids GI and event setup by calling libatspi directly. It keeps the same native traversal and checks for sensitive content. MCP and Wayland retain GI.
+
+Mixed 1080p captions improved from 0/96 to 91/96 on Linux and 96/96 on Mac and Windows at 640 pixels. The four-vCPU Linux live configuration uses 512 pixels and recovered 88/96. [Accuracy results](docs/Benchmarks.md#independent-detector-and-ocr-checks) separate localized OCR from labelled buttons and static images. All eight other scene scores were unchanged. Overall OCR still produces false positives.
+
+**Linux physical GPU verification is blocked by the available hardware.** The Debian VM exposed no PCI display adapter or DRM device. The ordinary Chromium test passed with 79 AT-SPI nodes, stable IDs and an edit. The hardware probe reported WebGL unavailable and rejected the run. The Windows RTX 5090 host had its hypervisor disabled, so Ubuntu WSL2 could not start. No boot settings were changed. The Metal and D3D11 hardware probes passed again on their respective hosts. The new Linux check requires a live WebGL renderer and a corresponding bound PCI graphics driver. It tests accessibility of a GPU-rendered application. Inference remains on CPU.
+
+### Previous milestone at 9556b6d
+
 The [large canvas benchmark](docs/Benchmarks.md#repeated-large-canvas-measurements) now counts individual 500 ms misses. With three competing CPU processes and two batches of 30 cold launches, Windows had 60/60 below target, Mac 58/60 and Linux 52/60. Windows and Mac passed p95 twice. The four-vCPU Linux VM recorded 439.52 and 699.59 ms p95. Consistency remains open. Model startup and detection overlap, and one-shot Mac inference threads use user-initiated QoS.
 
 A 540 × 290 StudioDemo window passed stock Wayland capture, an identical refresh, an edit, stable Export and Validate IDs, and exact delta replay on both nested desktops. The user selected the window in each picker. Mutter reported a 125% output and supplied a 1080 × 580 client at 2×. KScreen reported 150% and KWin supplied 810 × 435 at 1.5×. These were virtual displays with software rendering. The tests read compositor settings independently of the stream.
@@ -101,6 +109,7 @@ After [platform setup](README.md), use disposable desktops for the application c
 python scripts/verify_live.py geometry branch application extra popup
 python scripts/browser.py  # Chrome or Chromium, override with MAGISTER_BROWSER
 python scripts/exercise.py large  # allow room for the client and window frame
+python3 scripts/verify_live.py canvas_cli  # Linux X11, GTK launcher and vision worker
 python3 scripts/verify_live.py portal_bounds  # Linux with PyGObject
 python3 scripts/exercise.py complex  # in each stock Wayland session, share only StudioDemo
 python scripts/verify_live.py displays display_canvas  # macOS, two displays
@@ -146,7 +155,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 ## Next implementation steps
 
 1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Recover mixed-size captions without merging adjacent controls and test real application accuracy. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Reduce extra OCR readings and measure real application accuracy, including textured and multiline controls. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

@@ -153,7 +153,11 @@ class Session:
                 pool = ThreadPoolExecutor(max_workers=2, initializer=foreground_inference if foreground else None)
                 self.loading = (pool.submit(load_ocr), pool.submit(load_detector), pool)
             if not self.target:
-                self.target = platform_api().Target(info)
+                api = platform_api()
+                if sys.platform == 'linux' and request.get('oneShot'):
+                    self.target = api.Target(info, single=True)
+                else:
+                    self.target = api.Target(info)
                 self.info = info
             elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode', 'border')) or info['sequence'] < self.info['sequence']:
                 raise RuntimeError('TARGET_CHANGED')

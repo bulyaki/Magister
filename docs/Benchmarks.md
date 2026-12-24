@@ -2,7 +2,23 @@
 
 24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
+## Linux cold inspection under contention
+
+Debian 13 ARM64, four virtual CPUs, 5 GiB, X11 under Xvfb. Each of three consecutive `python scripts/bench.py --load 3 large` runs used three competing factorial processes, a 1200 × 720 client, 30 new CLI workers, 100 forced refreshes after five warmups and 10 settled edits. The CLI returned 7,862 bytes and the MCP snapshot 17,265 bytes. The native detector still uses a 512-pixel long edge on this machine. OCR sees the full client. Vision coverage is partial.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 327.83 / 387.73 / 429.17 | 0 | 13.72 / 16.25 | 221.33 / 274.00 |
+| 2 | 370.66 / 490.33 / 624.99 | 1 | 14.34 / 18.79 | 193.38 / 232.93 |
+| 3 | 354.81 / 441.49 / 457.35 | 0 | 18.24 / 37.05 | 177.04 / 193.04 |
+
+**All three p95 values were below 500 ms. One of 90 launches exceeded it.** The guest shares its host with other work. An unchanged executable rerun before development measured 361.54 / 472.10 / 569.81 ms. The first development candidate measured 572.28 and 500.64 ms p95. These observations show workload variability and do not isolate a causal speedup. No deadline, priority boost, persistent worker or partial early response was used.
+
+One-shot X11 canvas reads now call libatspi directly, avoiding GI startup and event registration. Normal sessions use the same traversal with GI and events. Compared with the retained original binary, all eight snapshots matched for the root including IDs, spaces, issues, capabilities and coverage, before and after edits to the native, simple, complex and large fixtures. The full large fixture separately passed all 24 original captions and the 25th after the edit, with stable IDs and exact replay.
+
 ## Repeated large canvas measurements
+
+The following measurements predate the direct AT-SPI path and caption recovery. They were recorded at `50e9203`.
 
 Run `python scripts/bench.py --load 3 large` twice with the vision environment and live fixture configured. Each row includes 30 cold processes, 100 forced unchanged refreshes after five warmups and 10 edits after the fixture settled. All three additional single-threaded CPU competitors ran throughout. The 1200 × 720 canvas and detector thresholds were unchanged. Cold probes check anchor labels, model use and capture. The separate `python scripts/exercise.py large` check verifies all 24 initial labels, the 25th after editing, stable IDs and replay. Coverage remains partial.
 
@@ -25,16 +41,20 @@ Run `python scripts/accuracy.py` in the configured vision environment. On macOS 
 
 The table gives precision / recall percentages. Each expected control and prediction can match only once. Raw regions require intersection over union of at least 0.5. Localized OCR requires an exact caption with its predicted centre in the expected control. The final button must have the right role, exact caption and at least 0.5 overlap by intersection over union.
 
-| CPU path and font | Edge | Raw regions | Localized OCR | Labelled buttons |
-| --- | ---: | ---: | ---: | ---: |
-| macOS ARM64, Arial | 512 | 86.23 / 90.15 | 62.36 / 62.12 | 93.53 / 49.24 |
-| macOS ARM64, Arial | 640 | 88.89 / 90.91 | 62.36 / 62.12 | 97.22 / 53.03 |
-| Debian ARM64, DejaVu Sans | 512 | 85.87 / 89.77 | 60.38 / 60.61 | 91.03 / 53.79 |
-| Debian ARM64, DejaVu Sans | 640 | 89.22 / 90.91 | 60.38 / 60.61 | 92.99 / 55.30 |
-| Windows x64, Arial | 512 | 86.55 / 90.15 | 58.92 / 57.58 | 88.24 / 45.45 |
-| Windows x64, Arial | 640 | 88.89 / 90.91 | 58.92 / 57.58 | 92.14 / 48.86 |
+| CPU path and font | Edge | Raw regions | Localized OCR | Labelled buttons | Mixed captions / 96 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| macOS ARM64, Arial | 512 | 86.23 / 90.15 | 72.11 / 96.97 | 96.10 / 84.09 | 92 |
+| macOS ARM64, Arial | 640 | 88.89 / 90.91 | 72.42 / 98.48 | 98.33 / 89.39 | 96 |
+| Debian ARM64, DejaVu Sans | 512 | 85.87 / 89.77 | 70.25 / 93.94 | 94.26 / 87.12 | 88 |
+| Debian ARM64, DejaVu Sans | 640 | 89.22 / 90.91 | 70.51 / 95.08 | 95.56 / 89.77 | 91 |
+| Windows x64, Arial | 512 | 86.55 / 90.15 | 69.71 / 92.42 | 92.98 / 80.30 | 92 |
+| Windows x64, Arial | 640 | 88.89 / 90.91 | 70.06 / 93.94 | 95.34 / 85.23 | 96 |
 
-All used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5.5.0. Windows used the Python binding and Tesseract 5.5.4. Mac used Tesseract 5.5.4 and produced identical scene counts through both bindings. At 640, all three platforms detected 240/264 regions. **Neither edge recovered an exact localized caption from the 96 mixed-size 1080p controls on any platform.** OCR runs independently of detector resolution. More pixels for detection alone did little for end-to-end recall. These scores describe synthetic fixtures. Real application accuracy remains unmeasured.
+At `9556b6d` full-page OCR missed every mixed-size caption. On the new build, both polarities improved at each resolution. The eight other scene scores were unchanged on all three platforms. Overall OCR precision remains around 70% due to extra readings, including decoration. These are synthetic scores. Real application accuracy is unmeasured.
+
+The table uses the live-frame processing path. A separate static-image check at 640 recovered 96/96 on macOS and Windows, 91/96 on Debian, with two extra OCR readings per platform. The fallback tries at most 64 detector regions when at least four regions are present and there are fewer than half as many page text lines as regions. It normalizes light and dark flat interiors and reads each likely caption as a single line. A weak merged page line can be replaced when at least two separate readings corroborate the split. Textured, multi-line and icon-only controls remain outside this check.
+
+All runs used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5.5.0. Windows used the Python binding and Tesseract 5.5.4. Mac used Tesseract 5.5.4 and produced identical live scene counts through both bindings.
 
 ## Previous large canvas under three CPU competitors at b02d703
 

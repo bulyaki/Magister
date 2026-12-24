@@ -26,6 +26,32 @@ def renderer(pid):
     return False
 
 
+def linux_gpu(renderer_name):
+    """Corroborate a live WebGL renderer with a bound PCI graphics driver."""
+    adapters = []
+    for pci in sorted(Path('/sys/bus/pci/devices').glob('*')):
+        try:
+            if int((pci/'class').read_text(), 16) >> 16 != 3:
+                continue
+            vendor = int((pci/'vendor').read_text(), 16)
+            driver = (pci/'driver').resolve(strict=True).name
+            device = (pci/'device').read_text().strip()
+        except (OSError, ValueError):
+            continue
+        adapters.append(f'{pci.name} {vendor:04x}:{device.removeprefix("0x")} {driver}')
+        # A vendor string alone is insufficient, e.g. an Intel CPU in a
+        # software renderer or a virtual device backed by another host.
+        if ((vendor == 0x10de and driver in ('nouveau', 'nvidia') and
+             any(k in renderer_name for k in ('nvidia', 'geforce'))) or
+            (vendor == 0x1002 and driver in ('amdgpu', 'radeon') and
+             any(k in renderer_name for k in ('amd', 'radeon'))) or
+            (vendor == 0x8086 and driver in ('i915', 'xe') and 'intel' in renderer_name)):
+            print('Matching Linux PCI adapter', adapters[-1], flush=True)
+            return
+    raise RuntimeError(f'No matching Linux PCI graphics driver for {renderer_name!r}. '
+                       f'Bound display adapters: {adapters}')
+
+
 def inspect(browser, base):
     assert browser.poll() is None and renderer(browser.pid), 'no separate renderer'
     os.environ.update(MAGISTER_APP='BrowserTest', MAGISTER_PID=str(browser.pid))
@@ -44,8 +70,13 @@ def inspect(browser, base):
             assert len(devices) == 1, 'no renderer label'
             device = devices[0].lower()
             print('WebGL renderer', devices[0], flush=True)
-            assert not any(k in device for k in ('swiftshader','llvmpipe','software','basic render','warp'))
-            assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
+            if any(k in device for k in ('swiftshader', 'llvmpipe', 'softpipe', 'software',
+                                         'basic render', 'warp', 'virgl', 'lavapipe')):
+                raise RuntimeError('Software or virtual WebGL renderer: '+device)
+            if sys.platform == 'linux':
+                linux_gpu(device)
+            else:
+                assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
         def button(tree, name):
             matches = [n for n in locate(tree, name) if n['role'] == 'button']
             assert len(matches) == 1, (name, len(matches))

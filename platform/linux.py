@@ -2,14 +2,26 @@ import os
 from branches import Branches
 from geometry import local_box
 from linux_display import sway_window, wayland_scale, x11_capture, x11_scale
-import gi
-gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi, GLib
-Atspi.init()
-Atspi.set_timeout(500, 1000)
+
+
+def bindings(single):
+    if single:
+        try:
+            import linux_atspi
+        except (ImportError, OSError, AttributeError):
+            pass  # Older library or missing symbol. Use the full GI path.
+        else:
+            return linux_atspi, None
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi, GLib
+    return Atspi, GLib
 
 
 def probe():
+    Atspi, GLib = bindings(False)
+    Atspi.init()
+    Atspi.set_timeout(500, 1000)
     sources = 0
     if os.getenv('WAYLAND_DISPLAY'):
         try:
@@ -24,7 +36,12 @@ def probe():
 
 
 class Target:
-    def __init__(self, info):
+    def __init__(self, info, single=False):
+        self.single = single and info.get('mode') == 'canvas' and not os.getenv('WAYLAND_DISPLAY')
+        Atspi, GLib = bindings(self.single)
+        self.atspi, self.glib = Atspi, GLib
+        Atspi.init()
+        Atspi.set_timeout(500, 1000)
         self.transform = {}
         self.stream = None
         self.portal_canvas = bool(os.getenv('WAYLAND_DISPLAY') and info.get('mode') == 'canvas')
@@ -43,12 +60,12 @@ class Target:
         self.apps = [obj for i in range(desk.get_child_count())
                      if (obj := desk.get_child_at_index(i)) and obj.get_process_id() == self.pid]
         self.dirty = True
-        self.listener = Atspi.EventListener.new(self.changed, None)
         self.events = False
         # Paint changes have no AT-SPI event. Re-read this surface on the
         # bounded poll interval and keep the portal on its own event loop.
-        if self.portal_canvas:
+        if self.portal_canvas or self.single:
             return
+        self.listener = Atspi.EventListener.new(self.changed, None)
         for app in self.apps:
             try:
                 self.events |= bool(self.listener.register_with_app('object', None, app))
@@ -67,7 +84,7 @@ class Target:
                 win = app.get_child_at_index(i)
                 if win and win.get_process_id() == self.pid and win.get_component_iface():
                     win.clear_cache()
-                    r = win.get_extents(Atspi.CoordType.WINDOW)
+                    r = win.get_extents(self.atspi.CoordType.WINDOW)
                     sizes.append((r.width, r.height))
             if count == 1 and sizes:
                 self.logical = sizes[0]
@@ -97,11 +114,13 @@ class Target:
         self.dirty = True
 
     def pump(self):
+        if self.single:
+            return False
         if self.portal_canvas:
             if self.stream:
                 self.stream.check_open()
             return False
-        ctx = GLib.MainContext.default()
+        ctx = self.glib.MainContext.default()
         for _ in range(64):
             if not ctx.iteration(False):
                 break
@@ -118,7 +137,7 @@ class Target:
             if self.stream:
                 self.stream.close()
                 self.stream = None
-        issues = [] if self.events else ['polling']
+        issues = [] if self.events or self.single else ['polling']
         if not self.known_scale:
             issues.append('unverified_scale')
         remaining = 50000
@@ -137,17 +156,17 @@ class Target:
             role = el.get_role_name()
             private = role == 'password text'
             state = el.get_state_set()
-            if depth and not state.contains(Atspi.StateType.VISIBLE):
+            if depth and not state.contains(self.atspi.StateType.VISIBLE):
                 return None
             n = dict(role={'frame': 'window', 'button': 'button', 'push button': 'button', 'menu item': 'menuItem',
                            'label': 'text', 'menu': 'menu'}.get(role, 'unknown'),
-                     enabled=state.contains(Atspi.StateType.ENABLED),
-                     visible=state.contains(Atspi.StateType.SHOWING), sensitive=private,
+                     enabled=state.contains(self.atspi.StateType.ENABLED),
+                     visible=state.contains(self.atspi.StateType.SHOWING), sensitive=private,
                      identity=('atspi', el), sources=['atspi'], children=[])
             if not depth:
                 scale = self.scales[len(origins)] if len(self.scales) > 1 else self.scale
             if el.get_component_iface():
-                r = el.get_extents(Atspi.CoordType.WINDOW)
+                r = el.get_extents(self.atspi.CoordType.WINDOW)
                 if origin is None:
                     origin = r.x, r.y
                 if r.width > 0 and r.height > 0:
@@ -181,12 +200,12 @@ class Target:
                     x, y = self.origins[path[0]]
                     el = key[1]
                     el.clear_cache()
-                    r = el.get_extents(Atspi.CoordType.WINDOW)
+                    r = el.get_extents(self.atspi.CoordType.WINDOW)
                     probes += 1
                     if node.get('box') != local_box((r.x, r.y, r.width, r.height), (x, y), self.scale):
                         pending.add(key)
                 roots = self.branches.refresh(pending, branch)
-            except GLib.Error:
+            except self.glib.Error:
                 pass  # A disappearing event source requires parent enumeration.
         reused = 0
         if roots is None or 'atspi_partial' in issues:
@@ -233,6 +252,6 @@ class Target:
             if self.stream:
                 self.stream.close()
                 self.stream = None
-            if isinstance(e, GLib.Error):
+            if isinstance(e, self.glib.Error):
                 raise RuntimeError('PORTAL_UNAVAILABLE') from e
             raise

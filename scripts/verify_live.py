@@ -154,6 +154,27 @@ def popup():
             c.stop()
 
 
+def canvas_cli():
+    """Require native AT-SPI evidence as well as visual inference in a cold CLI read."""
+    assert sys.platform == 'linux' and os.getenv('DISPLAY') and not os.getenv('WAYLAND_DISPLAY')
+    with fixture('complex') as base:
+        for opened in (False, True):
+            if opened:
+                transition(base)
+            raw = subprocess.check_output([os.getenv('MAGISTER_BIN', 'magister'),
+                                           'snapshot', '--app', 'StudioDemo'])
+            state = json.loads(raw)
+            window, = state['root']['children']
+            assert window['role'] == 'window' and window['sources'] == ['atspi']
+            assert window['name'] == 'StudioDemo' and window['visible'] and window['enabled']
+            assert window['box'] == [0, 0, 540, 290] and state['capabilities']['capture']
+            for label in ('Export', 'Validate'):
+                item, = locate(state, label)
+                assert 'ocr' in item['sources']
+            assert len(locate(state, 'Project JSON')) == int(opened)
+    print('Cold X11 canvas has native and visual evidence before and after edit')
+
+
 def portal_stop(fractional=False):
     """Wait for external revocation and probe the cache before any fresh read."""
     with fixture('complex') as base:
@@ -360,7 +381,7 @@ def mixed():
 
 if __name__ == '__main__':
     for check in sys.argv[1:]:
-        {'branch': branch, 'application': application, 'mixed': mixed, 'portal_bounds': portal_bounds, 'portal_stop': portal_stop,
+        {'branch': branch, 'application': application, 'mixed': mixed, 'canvas_cli': canvas_cli, 'portal_bounds': portal_bounds, 'portal_stop': portal_stop,
          'portal_fractional': lambda: portal_stop(True),
          'geometry': geometry, 'displays': displays, 'display_canvas': lambda: displays('complex'),
          'popup': popup, 'extra': lambda: application(True)}[check]()

@@ -83,6 +83,7 @@ impl Worker {
                 "linux_display",
                 include_str!("../platform/linux_display.py"),
             ),
+            ("linux_atspi", include_str!("../platform/linux_atspi.py")),
             ("wayland", include_str!("../platform/wayland.py")),
             ("linux", include_str!("../platform/linux.py")),
         ] {

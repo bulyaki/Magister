@@ -181,6 +181,23 @@ def evaluate(session, edge):
     return dict(scenes=results, aggregate={k: summary(v) for k,v in totals.items()})
 
 
+def static_mixed(session):
+    # Image inspection retains lower-confidence page lines. Check that one
+    # merged line cannot hide a whole row of independently detected controls.
+    engine = vision.Engine()
+    engine.session = session
+    mode = engine.ocr.GetPageSegMode()
+    results = {}
+    for name, image, truth in scenes():
+        if not name.endswith('_mixed'):
+            continue
+        nodes, _ = engine.inspect(image, cache=False)
+        assert engine.ocr.GetPageSegMode() == mode
+        labels = [(n['box'], n['name']) for n in walk(nodes) if 'ocr' in n['sources']]
+        results[name] = summary(matches(truth, labels, 'ocr'))
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bridge', type=Path, help='trusted release detector.so on macOS or Linux')
@@ -199,12 +216,23 @@ def main():
                   backend='native' if hasattr(session, 'predict') else 'python',
                   detector='IoU >= 0.5', ocr='exact caption and predicted centre inside control',
                   button='inferred button with exact caption and IoU >= 0.5',
+                  staticMixedOCR=static_mixed(session),
                   results={edge: evaluate(session, edge) for edge in (512, 640)})
     print(json.dumps(report, indent=2))
+    for theme, score in report['staticMixedOCR'].items():
+        assert score['recall'] >= 2/3 and score['precision'] >= .8, (theme, score)
     for result in report['results'].values():
         regular = result['scenes']['light_regular']
         assert regular['detector']['tp'] and regular['button']['tp']
         assert regular['ocr']['tp'] >= regular['controls']*2/3
+        # Previously the full-page pass recovered no mixed-size captions.
+        # Check both polarities separately so one cannot hide a regression.
+        for theme in ('light', 'dark'):
+            mixed = result['scenes'][theme+'_mixed']
+            for metric in ('ocr', 'button'):
+                score = mixed[metric]
+                assert score['tp'] >= mixed['controls']*2/3, (theme, metric, score)
+                assert score['precision'] >= .8, (theme, metric, score)
 
 
 if __name__ == '__main__':
