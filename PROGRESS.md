@@ -4,6 +4,24 @@
 
 ## Current milestone
 
+GNOME revocation, fractional Sway coordinates and capture, physical mixed-density Mac displays and hardware-backed browser tests passed. See [Benchmarks](docs/Benchmarks.md) for large-canvas latency under three CPU competitors.
+
+The 1200 × 720 cold p95 was 386.97 ms on Windows and 411.75 ms on the Mac. In the four-vCPU Linux guest it ranged from 480.09 to 1047.52 ms across two integrated runs. The Linux repeat met 500 ms with one 1142 ms outlier. The target remains sensitive to host contention.
+
+The CLI omits frame hashes and visual history on single snapshots. Linux validates a supplied XID's PID and requests only the X11 extensions needed for capture. The pinned Linux and macOS ONNX Runtime wheels provide the C library used by the new detector bridge. On Linux with four or fewer CPUs, large live inputs use a 512-pixel detector long edge and a single detector thread. OCR remains independent of that resize. All three systems passed the 24/25-label check. Smaller controls outside this fixture need further evaluation.
+
+### Grant lifetime
+
+A new GNOME Shell 48.7 test used a real user grant in the nested Debian desktop. The user stopped sharing from the GNOME indicator while StudioDemo remained open. The next cached snapshot returned `PORTAL_CLOSED`. The server discarded the worker and revision store. Cached changes, find, status and a forced read all returned `SESSION_CLOSED`. No second picker appeared. The isolated Sway test also passed when its parent script stopped the private XDG portal service. These are separate failure paths. KDE user revocation and revocation during an in-flight frame remain unverified.
+
+The worker watches Session.Closed, portal owner changes and bus disconnection. MCP requests that can expose cached portal content check that worker before returning a result. Capture checks the grant after waiting for a frame and again after inference. This cannot recall previously delivered data.
+
+### Graphics hardware
+
+Chrome WebGL2 reported ANGLE Metal on an Apple M4 Pro and ANGLE D3D11 on a GeForce RTX 5090 in the Windows remote session. The local page cleared its framebuffer red and then green. Its DOM edit required successful readback of both colours. AX and UIA each found the edit, kept both IDs stable and returned replayable changes. AX reported some missing bounds. UIA excluded a foreign subtree. These tests exercise GPU-rendered applications through accessibility. Magister inference stays on CPU. The Linux guests lack a physical GPU, and WSL2 on the Windows host reported that its hypervisor was unavailable. No host settings were changed.
+
+### Previous portal and large interface milestone
+
 Stock GNOME and KDE window sharing passed in nested Debian 13 Wayland sessions. Both checks used a human selection in the desktop picker. See [Wayland capture](#wayland-capture) for the exact scope. The new large canvas and Chromium tests passed on all three OS families. The [measurements](docs/Benchmarks.md) separate forced refreshes of unchanged pixels from edits that require inference.
 
 With three CPU competitors on four virtual CPUs, the large unchanged refresh fell from 463.53 to 17.71 ms p95. Changed frames took 220.01 ms p95. Large cold starts missed 500 ms p95 on the loaded VM (723.27 ms) and Mac (512.53 ms). Windows and the VM without added load reached 383.49 and 251.27 ms. The four-thread detector remained faster at cold p95 than the two-thread trial in these runs.
@@ -43,10 +61,10 @@ The last column is a separate StudioDemo test. A control changes its name withou
 
 ### Display qualification
 
-* On two headless Sway outputs the same GTK window moved from 1× to 2× and back. Export moved from [50, 40, 210, 56] to [100, 80, 420, 112] in surface pixels and back. Its ID survived both moves. The client received resync twice. Only the PID was granted. The inspector matched Sway geometry to AT-SPI client sizes. The popup check kept the main surface at 540 pixels wide on 1× and verified the 300-unit dialog as 600 pixels wide on 2×.
-* X11 compares the PID-owned client pixel dimensions against both AT-SPI axes. Weston uses GDK when all monitor scales agree. Both independently detected 2×. Ambiguous mappings, including indistinguishable same-sized windows on different Sway scales, report `unverified_scale` and assume 1×. Fractional Wayland scaling is unqualified.
-* On macOS the fixture moved between two physical 2× display origins and back. The transform reset on both moves with stable IDs and correct local bounds. All available displays had the same scale. On Windows the interactive session exposed a single 1× output.
-* Synthetic checks exercised the production AX and UIA transforms with straddling windows, negative origins, 1× and 2× displays, 120 and 144 DPI and fractional clipping. A live mixed-scale pair remains unverified on Mac and Windows. No display settings were changed.
+* The same GTK window moved across four headless Sway outputs from 1× to 2×, 1.25×, 1.5× and back to 1×. Export kept its ID through all four resyncs. At 125% its rectangle was [62, 50, 263, 70] after rounding the shared edges. At 150% it was [75, 60, 315, 84]. Only the PID was granted. The inspector matched Sway geometry to AT-SPI client sizes. The popup check kept the main surface at 540 pixels wide on 1× and verified the 300-unit dialog as 600 pixels wide on 2×.
+* X11 compares the PID-owned client pixel dimensions against both AT-SPI axes. Weston uses GDK when all monitor scales agree. Both independently detected 2×. Ambiguous mappings, including indistinguishable same-sized windows on different Sway scales, report `unverified_scale` and assume 1×. The private Sway portal also captured the large canvas at 1500 × 900 (125%) and complex canvas at 810 × 435 (150%). Both passed label, forced refresh, edit and replay checks. Fractional window streams in GNOME and KDE remain unverified. The current corner check requires an integer pixel scale.
+* On macOS a physical 1× to 2× to 1× round trip passed for native AX and the complex ScreenCaptureKit canvas. Both resynced twice. The native ID survived and the canvas changed from 540 × 290 to 1080 × 580 and back with the expected OCR labels. On Windows the interactive session exposed a single 1× output.
+* Synthetic checks exercised the production AX and UIA transforms with straddling windows, negative origins, 1× and 2× displays, 120 and 144 DPI and fractional clipping. A live mixed-scale pair remains unverified on Windows. No display settings were changed.
 
 ### Wayland capture
 
@@ -63,7 +81,7 @@ The integration script starts a private session bus, PipeWire, WirePlumber, port
 
 ### Reproduce
 
-After [platform setup](README.md), use disposable desktops for the application checks. Linux requires Mousepad and Zenity for the real applications. The display check requires two Mac screens. The last two commands require Sway. The portal script expects Debian service paths and a compatible wlr backend. Set `MAGISTER_WLR_PORTAL` to its binary if needed.
+After [platform setup](README.md), use disposable desktops for the application checks. Linux requires Mousepad and Zenity for the real applications. The display check requires two Mac screens. The mixed and private portal scripts require Sway. The portal script expects Debian service paths and a compatible wlr backend. Set `MAGISTER_WLR_PORTAL` to its binary if needed.
 
 ```sh
 python scripts/verify_live.py geometry branch application extra popup
@@ -71,9 +89,14 @@ python scripts/browser.py  # Chrome or Chromium, override with MAGISTER_BROWSER
 python scripts/exercise.py large  # allow room for the client and window frame
 python3 scripts/verify_live.py portal_bounds  # Linux with PyGObject
 python3 scripts/exercise.py complex  # in each stock Wayland session, share only StudioDemo
-python scripts/verify_live.py displays  # macOS
+python scripts/verify_live.py displays display_canvas  # macOS, two displays
+python scripts/browser.py --gpu  # requires WebGL2 and a supported hardware renderer
+python3 scripts/verify_live.py portal_stop  # share StudioDemo and stop when prompted
 dbus-run-session -- bash scripts/mixed-wayland.sh branch application extra popup
 bash scripts/portal-wayland.sh python3 scripts/exercise.py canvas complex
+MAGISTER_TEST_SCALE=1.25 bash scripts/portal-wayland.sh python3 scripts/exercise.py large
+MAGISTER_TEST_SCALE=1.5 bash scripts/portal-wayland.sh python3 scripts/exercise.py complex
+bash scripts/portal-wayland.sh --stop-portal
 ```
 
 The native test checks the original Export button, newly visible Project JSON menu item, source, role, local bounds, actual event receipt, stable identity, exact replay and handle rejection after close. Three OS families passed the five Rust contract test groups. The original contract includes nine schema admissions, six schema rejections, sixteen replay rejections and the exact revision 41 to 42 transition.
@@ -105,7 +128,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 
 ## Next implementation steps
 
-1. Test interactive denial, external revocation, wrong-window selection, fractional scaling and physical GPU paths on GNOME and KDE. Test physical mixed-DPI moves on Windows and Mac, resizes, system menus and renderer replacement.
+1. Test KDE revocation, in-flight grant loss, interactive denial, wrong-window selection, fractional window streams and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
 2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.

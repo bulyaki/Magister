@@ -70,25 +70,85 @@ def sway_window(pid, isolated=False, sizes=()):
         return None
 
 
+def x11_client(pid, handle):
+    # A known XID needs no keymap or enumeration of unrelated extensions.
+    # Use raw resource IDs on this short-lived protocol connection.
+    from Xlib import Xatom
+    from Xlib.protocol import display, request
+
+    class Connection(display.Display):
+        resource_classes = {}
+
+    d = Connection()
+    try:
+        atom = request.InternAtom(display=d, name='_NET_WM_PID', only_if_exists=True).atom
+        if atom:
+            prop = request.GetProperty(display=d, window=handle, property=atom, type=Xatom.CARDINAL,
+                                       delete=False, long_offset=0, long_length=1)
+            if (prop.property_type == Xatom.CARDINAL and not prop.bytes_after and prop.value
+                    and prop.value[0] == 32 and list(prop.value[1]) == [pid]):
+                return d
+        raise RuntimeError('CAPTURE_DENIED')
+    except Exception:
+        d.close()
+        raise
+
+
+def x11_capture(pid, handle):
+    from Xlib import X
+    from Xlib.protocol import request
+    from Xlib.ext import composite
+    from PIL import Image
+    d = x11_client(pid, handle)
+    try:
+        ext = request.QueryExtension(display=d, name='Composite')
+        if not ext.present:
+            raise RuntimeError('CAPTURE_DENIED')
+        args = dict(display=d, opcode=ext.major_opcode)
+        version = composite.QueryVersion(**args, major_version=0, minor_version=4)
+        if (version.major_version, version.minor_version) < (0, 2):
+            raise RuntimeError('CAPTURE_DENIED')
+        composite.RedirectWindow(**args, window=handle, update=composite.RedirectAutomatic)
+        pixmap = d.allocate_resource_id()
+        composite.NameWindowPixmap(**args, window=handle, pixmap=pixmap)
+        g = request.GetGeometry(display=d, drawable=pixmap)
+        if g.width*g.height > 20000000 or g.depth not in (24, 32):
+            raise RuntimeError('SIZE_LIMIT')
+        reply = request.GetImage(display=d, drawable=pixmap, x=0, y=0, width=g.width,
+                                 height=g.height, plane_mask=0xffffffff, format=X.ZPixmap)
+        return Image.frombytes('RGB', (g.width, g.height), reply.data, 'raw', 'BGRX')
+    finally:
+        d.close()
+
+
 def x11_scale(pid, handle, logical):
     # GTK exposes logical coordinates over AT-SPI. Compare the actual client
     # pixel size on both axes, never the dimensions of a WM decoration.
     if not logical or min(logical) <= 0:
         return None
     try:
-        from Xlib import display, Xatom, error
+        from Xlib import error, Xatom
+        from Xlib.protocol import request
     except ImportError:
         return None
     try:
+        if handle:
+            d = x11_client(pid, handle)
+            try:
+                g = request.GetGeometry(display=d, drawable=handle)
+                scale = g.width/logical[0]
+                if .25 <= scale <= 8 and abs(g.height-scale*logical[1]) <= 1:
+                    return dict(origin=None, scale=scale, scaleSource='x11')
+                return None
+            finally:
+                d.close()
+        from Xlib import display
         d = display.Display()
         try:
             root = d.screen().root
-            if handle:
-                windows = [d.create_resource_object('window', handle)]
-            else:
-                clients = root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), Xatom.WINDOW)
-                windows = ([d.create_resource_object('window', i) for i in clients.value]
-                           if clients else root.query_tree().children)
+            clients = root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), Xatom.WINDOW)
+            windows = ([d.create_resource_object('window', i) for i in clients.value]
+                       if clients else root.query_tree().children)
             owner = d.intern_atom('_NET_WM_PID')
             scales = set()
             for w in windows[:512]:

@@ -18,7 +18,7 @@ Return values include provider evidence, coverage and explicit unknown states. A
 
 ## Quick start
 
-Use Rust 1.94, a platform linker and Python 3.13. On macOS install Xcode command line tools. On Windows use the MSVC toolchain. For native Linux inspection see the system dependencies below. The provider source is embedded at build time, so rebuild after editing the platform directory.
+Use Rust 1.94, a platform linker and Python 3.13. On macOS install Xcode command line tools. On Windows use the MSVC toolchain. Linux builds require a C compiler (cc or CC) for the CPU detector bridge. For native Linux inspection see the system dependencies below. The provider source is embedded at build time, so rebuild after editing the platform directory.
 
 ```sh
 cargo build --release --locked
@@ -83,6 +83,10 @@ With both models installed, run `python scripts/exercise.py complex` to check a 
 On a noninteractive capture path, run `python scripts/bench.py complex large` or add `--load 3` to run three CPU competitors for the duration of the test. Avoid benchmarking on an interactive Wayland desktop. Each mode launches 30 cold sessions and one warm session, which can prompt separately.
 
 On Wayland, use a running [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), PipeWire and GStreamer. Debian packages include xdg-desktop-portal, a desktop-specific backend, pipewire, wireplumber, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base and gstreamer1.0-pipewire. Check `magister doctor` for `portalWindow`. Select **only the StudioDemo window** when prompted. Cancel if it is absent. StudioDemo paints two small random colour strips at opposite corners. Magister checks both before sending any crop to the models. This identifies the test surface inside a decorated or padded window stream. It requires an integer scale and unchanged colours. General application capture remains disabled. A desktop with only monitor sharing returns `PORTAL_SOURCE_UNSUPPORTED`. See [qualification limits](PROGRESS.md) for the isolated Sway test.
+
+On a stock Wayland desktop, run `python3 scripts/verify_live.py portal_stop` to test revocation. Share only StudioDemo, wait for the message confirming capture and stop sharing in the desktop indicator. The next portal read should fail with `PORTAL_CLOSED` and retire the session, including its cache. Open a new session to request another grant.
+
+On Linux and macOS, the CLI can use the installed ONNX Runtime C library directly. With the pinned runtime on Linux and at most four CPUs in the affinity mask, the detector uses one thread and limits large live inputs to a 512-pixel long edge. This can change inferred boxes and small-control recall. The full capture size and OCR path are unchanged. The Python runtime path remains available when the matching shared library is absent.
 
 ## MCP over stdio
 

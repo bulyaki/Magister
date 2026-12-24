@@ -154,6 +154,33 @@ def popup():
             c.stop()
 
 
+def portal_stop():
+    """Wait for external revocation and probe the cache before any fresh read."""
+    with fixture('complex'):
+        c = Client()
+        try:
+            status = c.call('open', app='StudioDemo')
+            sid = status['session']
+            assert status['transform']['capture'] == 'portal'
+            assert locate(c.call('snapshot', session=sid), 'Export')
+            print('Sharing active. Stop sharing now.', flush=True)
+            def query(tool, **kw):
+                return c.request('tools/call', dict(name='magister_'+tool, arguments=dict(session=sid, **kw)))
+            for _ in range(600):
+                time.sleep(.2)
+                reply = query('snapshot')
+                if reply.get('isError'):
+                    break
+            assert reply.get('isError') and reply['structuredContent'] == {'error':'PORTAL_CLOSED'}, reply.get('structuredContent', {}).get('error')
+            for tool, kw in [('changes', {'from':1, 'cached':True}), ('find', {'selector':{'name':'Export'}}),
+                             ('status', {}), ('snapshot', {'refresh':True})]:
+                reply = query(tool, **kw)
+                assert reply.get('isError') and reply['structuredContent'] == {'error':'SESSION_CLOSED'}
+            print('Revoked, cached and fresh reads rejected', flush=True)
+        finally:
+            c.stop()
+
+
 def portal_bounds():
     """Padded RGB stream with a decorated 37 by 21 client on two scales."""
     sys.path.insert(0, 'platform')
@@ -210,12 +237,12 @@ def geometry():
     print('AX and UIA mixed-scale coordinate replay passed')
 
 
-def displays():
+def displays(mode='native'):
     """Move the AppKit test window across the actual attached displays."""
     import AppKit as A
     screens = A.NSScreen.screens()
     assert len(screens) > 1, 'multiple displays required'
-    with fixture('native') as base:
+    with fixture(mode) as base:
         c = Client()
         try:
             sid = c.call('open', app='StudioDemo')['session']
@@ -229,10 +256,18 @@ def displays():
                 change = c.call('changes', session=sid, **{'from': before['rev']})
                 after = c.call('snapshot', session=sid)
                 node, = locate(after, 'Export')
-                mapping = c.call('status', session=sid)['transform']['windows'][0]
+                mapping = c.call('status', session=sid)['transform']
+                if mode == 'native':
+                    mapping = mapping['windows'][0]
                 scale = screens[i].backingScaleFactor()
                 print('Mac display', i, mapping, change['kind'], node['box'])
-                assert change['kind'] == 'resync' and node['id'] == old['id']
+                assert change['kind'] == 'resync'
+                if mode == 'native':
+                    assert node['id'] == old['id']
+                else:
+                    assert after['capabilities']['capture'] and 'ocr' in node['sources']
+                    assert len(locate(after, 'Validate')) == 1
+                    assert after['spaces'][0]['height'] == 290*scale
                 assert mapping['scale'] == scale and after['spaces'][0]['width'] == 540*scale
                 assert mapping['origin'][0] == screens[i].frame().origin.x+140
                 assert abs(node['box'][0]/scale-50) <= 4 and abs(node['box'][1]/scale-40) <= 4
@@ -243,7 +278,7 @@ def displays():
 
 
 def mixed():
-    """Move only our disposable fixture on an isolated two-output compositor."""
+    """Move only our disposable fixture on an isolated four-output compositor."""
     with fixture('native') as base:
         def info():
             return json.loads((base/'surface.json').read_bytes())
@@ -258,11 +293,13 @@ def mixed():
             before = c.call('snapshot', session=sid)
             old, = locate(before, 'Export')
             assert old['sources'] == ['atspi']
-            for scale in (2, 1):
-                cmd = f'[pid={pid} title="^StudioDemo$"] move container to output HEADLESS-{scale}'
+            for output, scale in [(2, 2), (3, 1.25), (4, 1.5), (1, 1)]:
+                cmd = f'[pid={pid} title="^StudioDemo$"] move container to output HEADLESS-{output}'
                 result = json.loads(subprocess.check_output(['swaymsg', '-r', cmd]))
                 assert result and result[0]['success']
-                wait_for(lambda: info()['scale'] == scale)
+                # GTK3 rounds the buffer scale up. Use the compositor's
+                # fractional output scale for visible pixel coordinates.
+                wait_for(lambda: info()['scale'] == (1 if scale == 1 else 2))
                 time.sleep(.24)
                 changes = c.call('changes', session=sid, **{'from': before['rev']})
                 after = c.call('snapshot', session=sid)
@@ -272,9 +309,11 @@ def mixed():
                 assert changes['kind'] == 'resync' and after['rev'] == before['rev']+1
                 assert control['id'] == old['id'] and status['transform']['scale'] == scale
                 assert status['transform']['scaleSource'] == 'sway' and 'unverified_scale' not in after['issues']
-                assert control['box'] == [v*scale for v in old['box']]
+                x, y, w, h = old['box']
+                left, top = round(x*scale), round(y*scale)
+                assert control['box'] == [left, top, round((x+w)*scale)-left, round((y+h)*scale)-top]
                 assert after['spaces'][0]['width'] == 540*scale
-                assert after['spaces'][0]['height'] == 290*scale
+                assert after['spaces'][0]['height'] == round(290*scale)
                 assert status['traversal']['reused'] == 0
                 before = after
             c.call('close', session=sid)
@@ -284,5 +323,6 @@ def mixed():
 
 if __name__ == '__main__':
     for check in sys.argv[1:]:
-        {'branch': branch, 'application': application, 'mixed': mixed, 'portal_bounds': portal_bounds,
-         'geometry': geometry, 'displays': displays, 'popup': popup, 'extra': lambda: application(True)}[check]()
+        {'branch': branch, 'application': application, 'mixed': mixed, 'portal_bounds': portal_bounds, 'portal_stop': portal_stop,
+         'geometry': geometry, 'displays': displays, 'display_canvas': lambda: displays('complex'),
+         'popup': popup, 'extra': lambda: application(True)}[check]()

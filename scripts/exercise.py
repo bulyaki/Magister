@@ -74,6 +74,13 @@ def run(mode, dest):
             assert call('snapshot', subtree=old['id'])['root'] == old
             assert call('status')['rev'] == 1
             if mode in ('complex', 'large'):
+                if os.getenv('MAGISTER_WAYLAND_CAPTURE') == 'isolated-sway':
+                    scale = float(os.getenv('MAGISTER_TEST_SCALE', '1'))
+                    width, height = (1200, 720) if mode == 'large' else (540, 290)
+                    assert opened['transform']['scale'] == scale
+                    assert opened['transform']['capture'] == 'portal'
+                    assert before['spaces'][0]['width'] == round(width*scale)
+                    assert before['spaces'][0]['height'] == round(height*scale)
                 assert call('snapshot', refresh=True) == before
                 costs = call('status')['timingsMs']
                 assert costs['capture'] > 0 and costs['frameReuse'] > 0 and costs['detection'] == 0

@@ -55,6 +55,7 @@ class Stream:
         self.session = self.pipeline = None
         self.closed = False
         self.subscription = None
+        self.owner_watch = None
         self.fd = None
         # Ordinary desktops can only grant one user-selected window. The
         # private integration compositor has just the test window on output 1.
@@ -62,6 +63,9 @@ class Stream:
         if not available() & kind:
             raise RuntimeError('PORTAL_SOURCE_UNSUPPORTED')
         try:
+            self.owner_watch = self.subscribe(
+                'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                '/org/freedesktop/DBus', BUS, Gio.DBusSignalFlags.NONE, self.owner_changed)
             token = 's'+secrets.token_hex(12)
             response = self.request('CreateSession', (), dict(session_handle_token=V('s', token)))
             self.session = response['session_handle']
@@ -89,6 +93,10 @@ class Stream:
 
     def revoked(self, *_):
         self.closed = True
+
+    def owner_changed(self, bus, sender, path, interface, signal, parameters):
+        if parameters.unpack()[1]:
+            self.closed = True
 
     def request(self, method, args, options):
         token = 'm'+secrets.token_hex(12)
@@ -152,7 +160,7 @@ class Stream:
         for _ in range(64):
             if not self.context.iteration(False):
                 break
-        if self.closed:
+        if self.closed or self.bus.is_closed():
             raise RuntimeError('PORTAL_CLOSED')
 
     def capture(self, expected, border=None, scale=1):
@@ -168,6 +176,7 @@ class Stream:
     def frame(self, expected, border, scale):
         from PIL import Image
         sample = self.sink.emit('try-pull-sample', 2*self.gst.SECOND)
+        self.check_open()
         if not sample:
             raise RuntimeError('PIPEWIRE_TIMEOUT')
         info = self.video.VideoInfo.new_from_caps(sample.get_caps())
@@ -198,6 +207,9 @@ class Stream:
         if self.subscription:
             self.bus.signal_unsubscribe(self.subscription)
             self.subscription = None
+        if self.owner_watch:
+            self.bus.signal_unsubscribe(self.owner_watch)
+            self.owner_watch = None
         if self.session:
             try:
                 self.bus.call_sync(BUS, self.session, 'org.freedesktop.portal.Session', 'Close',

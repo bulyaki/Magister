@@ -79,14 +79,20 @@ class Target:
         return result['roots'], result['issues']
 
     def capture(self):
-        if not self.handle or not probe()['capture'] or not ax.magister_alive():
+        if not self.handle:
             raise RuntimeError('CAPTURE_DENIED')
         surface = Surface()
+        # The bridge checks live ownership and screen access before capture.
+        # Only repeat those system queries to classify a failed request.
         data = ax.magister_capture(self.handle, ct.byref(surface))
         if not data:
+            if not ax.magister_alive() or not probe()['capture']:
+                raise RuntimeError('CAPTURE_DENIED')
             raise RuntimeError('CAPTURE_FAILED')
         from PIL import Image
         size = (surface.width, surface.height)
-        pixels = ct.string_at(data, 4*surface.width*surface.height)
+        # The bridge retains this buffer until the next read. The RGBX
+        # decoder copies into an owned RGB image before that can happen.
+        pixels = (ct.c_ubyte * (4*surface.width*surface.height)).from_address(data)
         image = Image.frombytes('RGB', size, pixels, 'raw', 'RGBX')
         return image, dict(scale=surface.scale, origin=[surface.x, surface.y])

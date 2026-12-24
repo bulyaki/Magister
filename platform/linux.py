@@ -1,7 +1,7 @@
 import os
 from branches import Branches
 from geometry import local_box
-from linux_display import sway_window, wayland_scale, x11_scale
+from linux_display import sway_window, wayland_scale, x11_capture, x11_scale
 import gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi, GLib
@@ -203,26 +203,7 @@ class Target:
             return self.capture_wayland()
         if not self.handle or not os.getenv('DISPLAY'):
             raise RuntimeError('CAPTURE_DENIED')
-        from Xlib import display, X, Xatom
-        from Xlib.ext import composite
-        from PIL import Image
-        d = display.Display()
-        try:
-            w = d.create_resource_object('window', self.handle)
-            owner = w.get_full_property(d.intern_atom('_NET_WM_PID'), Xatom.CARDINAL)
-            if not owner or owner.value[0] != self.pid or not d.has_extension('Composite'):
-                raise RuntimeError('CAPTURE_DENIED')
-            w.composite_redirect_window(composite.RedirectAutomatic)
-            d.sync()
-            pixmap = w.composite_name_window_pixmap()
-            g = pixmap.get_geometry()
-            if g.width*g.height > 20000000 or g.depth not in (24, 32):
-                raise RuntimeError('SIZE_LIMIT')
-            pixels = pixmap.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffffff)
-            image = Image.frombytes('RGB', (g.width, g.height), pixels.data, 'raw', 'BGRX')
-            return image, self.transform
-        finally:
-            d.close()
+        return x11_capture(self.pid, self.handle), self.transform
 
     def capture_wayland(self):
         import wayland

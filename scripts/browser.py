@@ -8,6 +8,8 @@ import time
 from client import Client
 from exercise import locate, replay
 
+gpu = '--gpu' in sys.argv
+
 
 def renderer(pid):
     # Only look below the browser we launched. Chromium for Linux may create
@@ -36,6 +38,14 @@ def inspect(browser, base):
         print('Browser with renderer', sys.platform, len(nodes), 'nodes', before['issues'], flush=True)
         assert not before['capabilities']['capture']
         source = dict(darwin='ax', win32='uia', linux='atspi')[sys.platform]
+        if gpu:
+            labels = [n.get('name','') or '' for n in nodes.values() if n['role'] == 'button']
+            devices = [name[4:] for name in labels if name.startswith('GPU ')]
+            assert len(devices) == 1, 'no renderer label'
+            device = devices[0].lower()
+            print('WebGL renderer', devices[0], flush=True)
+            assert not any(k in device for k in ('swiftshader','llvmpipe','software','basic render','warp'))
+            assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
         def button(tree, name):
             matches = [n for n in locate(tree, name) if n['role'] == 'button']
             assert len(matches) == 1, (name, len(matches))
@@ -85,16 +95,37 @@ def run():
           b.textContent='Channel '+i;
           document.querySelector('section').appendChild(b);
         }
+        let draw = () => true;
+        if (location.hash === '#gpu') {
+          const canvas = document.createElement('canvas');
+          document.body.insertBefore(canvas, document.querySelector('section'));
+          const gl = canvas.getContext('webgl2', {preserveDrawingBuffer:true});
+          const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
+          const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unavailable';
+          const device = document.createElement('button');
+          device.textContent = 'GPU ' + name;
+          device.style.width = '100%';
+          canvas.before(device);
+          draw = (ready) => {
+            if (!gl || gl.isContextLost()) return false;
+            gl.clearColor(ready ? 0 : 1, ready ? 1 : 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            const p = new Uint8Array(4);
+            gl.readPixels(10, 10, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p);
+            return gl.getError() === gl.NO_ERROR && p[+ready] === 255 && p[1-ready] === 0;
+          };
+          if (!draw(false)) throw Error('initial WebGL read failed');
+        }
         const probe = new Image();
         probe.onload = () => {
           clearInterval(timer);
-          document.getElementById('target').textContent='Package ready';
+          if (draw(true)) document.getElementById('target').textContent='Package ready';
         };
         const timer=setInterval(()=>probe.src='ready.svg?'+Date.now(),200);
         </script>""")
         flags = ['--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                  '--disable-extensions', '--disable-sync', '--force-renderer-accessibility',
-                 '--user-data-dir='+str(base/'profile'), '--app='+page.as_uri()]
+                 '--user-data-dir='+str(base/'profile'), '--app='+page.as_uri()+('#gpu' if gpu else '')]
         if sys.platform == 'linux':
             flags.append('--ozone-platform='+('wayland' if os.getenv('WAYLAND_DISPLAY') else 'x11'))
         with subprocess.Popen([exe, *flags], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as browser:

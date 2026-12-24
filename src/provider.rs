@@ -10,6 +10,37 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn install_bridge(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // macOS validates each new Mach-O file on first load. Retain the
+        // previously validated inode when possible, without trusting a
+        // different library or requiring a writable installation directory.
+        let dest = dir.join(name);
+        for base in [
+            std::env::current_exe()?
+                .parent()
+                .context("NO_INSTALL_DIR")?,
+            Path::new(env!("OUT_DIR")),
+        ] {
+            let source = base.join(name);
+            if source
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+                && std::fs::hard_link(&source, &dest).is_ok()
+            {
+                if std::fs::read(&dest)?.as_slice() == bytes {
+                    return Ok(());
+                }
+                std::fs::remove_file(&dest)?;
+            }
+        }
+    }
+    std::fs::write(dir.join(name), bytes)?;
+    Ok(())
+}
+
 pub struct Worker {
     child: Child,
     rx: Receiver<Vec<u8>>,
@@ -25,38 +56,23 @@ impl Worker {
     pub fn new() -> Result<Self> {
         let dir = tempfile::tempdir()?;
         #[cfg(target_os = "macos")]
-        {
-            // macOS validates each new Mach-O file on first load. Retain the
-            // previously validated inode when possible, without trusting a
-            // different library or requiring a writable installation directory.
-            const AX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmagister_ax.dylib"));
-            let name = "libmagister_ax.dylib";
-            let dest = dir.path().join(name);
-            let mut linked = false;
-            for base in [
-                std::env::current_exe()?
-                    .parent()
-                    .context("NO_INSTALL_DIR")?,
-                Path::new(env!("OUT_DIR")),
-            ] {
-                let source = base.join(name);
-                if source
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() == AX.len() as u64)
-                    && std::fs::hard_link(&source, &dest).is_ok()
-                {
-                    if std::fs::read(&dest)?.as_slice() == AX {
-                        linked = true;
-                        break;
-                    }
-                    std::fs::remove_file(&dest)?;
-                }
-            }
-            if !linked {
-                std::fs::write(dest, AX)?;
-            }
-        }
+        install_bridge(
+            dir.path(),
+            "libmagister_ax.dylib",
+            include_bytes!(concat!(env!("OUT_DIR"), "/libmagister_ax.dylib")),
+        )?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        install_bridge(
+            dir.path(),
+            "detector.so",
+            include_bytes!(concat!(env!("OUT_DIR"), "/detector.so")),
+        )?;
         for (name, src) in [
+            (
+                "native_detector",
+                include_str!("../platform/native_detector.py"),
+            ),
+            ("model_loader", include_str!("../platform/model_loader.py")),
             ("geometry", include_str!("../platform/geometry.py")),
             ("branches", include_str!("../platform/branches.py")),
             ("worker", include_str!("../platform/worker.py")),
@@ -182,6 +198,19 @@ impl Session {
             traversal: r["traversal"].take(),
             times,
         })
+    }
+    pub fn portal(&self) -> bool {
+        self.store.transform()["capture"] == "portal"
+    }
+    pub fn check_portal(&mut self) -> Result<()> {
+        if self.portal() {
+            let worker = self.worker.as_mut().context("PORTAL_CLOSED")?;
+            ensure!(
+                worker.request(&json!({"checkPortal":true}))?["granted"] == true,
+                "PORTAL_CLOSED"
+            );
+        }
+        Ok(())
     }
     pub fn refresh(&mut self, fresh: bool) -> Result<()> {
         let Some(w) = self.worker.as_mut() else {

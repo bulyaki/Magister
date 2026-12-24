@@ -71,7 +71,8 @@ fn write(data: &[u8], path: Option<&Path>) -> Result<()> {
     }
     Ok(())
 }
-fn snapshot(target: Value, out: Output) -> Result<()> {
+fn snapshot(mut target: Value, out: Output) -> Result<()> {
+    target["oneShot"] = true.into();
     let session = Session::open(target)?;
     if out.outline || out.subtree.is_some() {
         write(

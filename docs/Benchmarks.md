@@ -2,7 +2,24 @@
 
 24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
-## Large canvas and CPU contention
+## Large canvas under three CPU competitors
+
+Run `python scripts/bench.py --load 3 large` on a noninteractive capture path. Each row measures 30 cold CLI processes, then 100 forced unchanged MCP reads after five warmups, then ten alternating edits. The three additional processes each run a single-threaded factorial loop throughout the measurement. CPU counts differ across machines, so this represents different levels of saturation. The fixture draws 24 labels and reveals a 25th on edit. Timed CLI checks require live capture, the detector and several anchors. Separate live tests require the exact label set, stable IDs and successful delta replay.
+
+| Platform | Cold p50 / p95 / max ms | Refresh p50 / p95 ms | Edit p50 / p95 ms | CLI / MCP snapshot bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Windows x64, 32 logical CPUs | 359.79 / 386.97 / 407.20 | 30.80 / 32.76 | 99.47 / 118.01 | 8846 / 19405 |
+| Debian ARM64 VM, four vCPUs, first integrated run | 465.17 / 1047.52 / 1093.19 | 12.96 / 18.24 | 183.11 / 196.43 | 7862 / 17265 |
+| Same guest, repeat | 301.80 / 480.09 / 1142.29 | 14.05 / 22.79 | 171.54 / 190.00 | 7862 / 17265 |
+| macOS ARM64, 12 logical CPUs, VM stopped | 356.89 / 411.75 / 435.19 | 118.79 / 142.59 | 220.66 / 258.33 | 7713 / 16939 |
+
+The 500 ms goal is a cold p95 target. The Linux repeat had one launch above a second. The first integrated VM run missed by a wide margin. Near the end of the first Mac measurement the shared host reported 4.94% CPU idle and 335 MB of unused memory. There was no control over unrelated host activity. These results cannot establish a reliable upper bound. MCP timing ends at the last response byte. Fixture settling is excluded from edits, whose p95 equals the maximum at this sample count.
+
+Linux and macOS now use the pinned runtime's C interface when available. The model and OCR checksums are unchanged. In 12 alternating pairs before resizing, the original and direct runtime paths produced identical large-canvas roots. Their median launch times were 573 and 449 ms. The small Linux configuration then reduced the detector long edge to 512 pixels on large live inputs. It uses one detector thread alongside OCR. The detector can group regions differently, as the payload change shows. The label comparison does not establish general detection accuracy. The inspector still captures the full frame, reads accessibility and runs both models on cold starts. No persistent service participates in the cold measurement.
+
+Development p95 values on the VM, in ms, were 907b25f, current baseline 758.56, Native bridge trial 775.84, Native bridge with grant guard 625.88, Overlapped imports 572.80, Single detector thread 524.33, Direct X11 protocol 501.61, One-shot cache omitted 643.69, 512-pixel trial 421.28. The 512-pixel trial recorded 331.36 / 421.28 / 436.42 ms cold p50 / p95 / max. The load varied between runs. Individual changes cannot be assigned the full differences. On Windows an earlier trial recorded 400.14 ms p95. Earlier Mac runs with and without the running VM recorded 604.23 and 503.08 ms respectively before removing duplicate system queries and an RGBX copy. The final Mac capture phase alone took 131.30 ms p95 on unchanged frames.
+
+## Earlier large canvas and CPU contention at 907b25f
 
 The large 1200 × 720 canvas has a chart, a progress track and 24 initial OCR labels. The edit reveals a 25th. [Live checks](../PROGRESS.md) verified the whole label set, stable IDs and exact replay. The timed CLI checks require capture, model use and several anchor labels. Vision coverage is partial. Each MCP refresh captures live pixels, even when the image is unchanged. The worker retains one private copy of model results per session and reuses it only when a SHA-256 digest of the whole raster, pixel mode, dimensions and scale match. A changed frame runs the models again.
 

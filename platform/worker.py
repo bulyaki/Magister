@@ -21,8 +21,8 @@ def load_engine():
 
 
 def load_detector():
-    import vision
-    return vision.detector()
+    from model_loader import detector
+    return detector()
 
 
 def platform_api():
@@ -43,11 +43,12 @@ def doctor():
         result.update(native='unavailable')
     try:
         import vision
-        vision.verified('eng.traineddata', vision.ENG)
+        import model_loader as models
+        models.verified('eng.traineddata', models.ENG)
         result['models']['ocr'] = vision.tess.tesseract_version().splitlines()[0]
-        if (vision.MODELS/'nano.onnx').exists():
+        if (models.MODELS/'nano.onnx').exists():
             import onnxruntime
-            vision.verified('nano.onnx', vision.NANO)
+            models.verified('nano.onnx', models.NANO)
             result['models']['detector'] = 'Aether v6 Nano, CPU ORT '+onnxruntime.__version__
         else:
             result['models']['detector'] = 'geometry_only'
@@ -110,6 +111,11 @@ class Session:
         self.ids = identities
 
     def observe(self, request):
+        if request.get('checkPortal'):
+            if not self.target or not getattr(self.target, 'stream', None):
+                raise RuntimeError('PORTAL_CLOSED')
+            self.target.stream.check_open()
+            return dict(granted=True)
         start = clock()
         times = dict(native=0, detection=0, ocr=0, grouping=0, capture=0)
         issues = []
@@ -137,7 +143,8 @@ class Session:
                 # receives pixels, native handles or access to the other model.
                 from concurrent.futures import ThreadPoolExecutor
                 pool = ThreadPoolExecutor(max_workers=2)
-                self.loading = (pool.submit(load_engine), pool.submit(load_detector))
+                detector = pool.submit(load_detector)
+                self.loading = (pool.submit(load_engine), detector)
                 pool.shutdown(wait=False)
             if not self.target:
                 self.target = platform_api().Target(info)
@@ -204,7 +211,9 @@ class Session:
                 else:
                     self.engine = load_engine()
                 self.loading = None
-            nodes, metrics = self.engine.inspect(image, adaptive=fixture, scale=transform.get('scale', 1))
+            retain = not request.get('oneShot')
+            nodes, metrics = self.engine.inspect(image, adaptive=fixture,
+                                                 scale=transform.get('scale', 1), cache=retain)
             if self.engine.method != 'onnx':
                 issues.append(self.engine.method)
             times.update(metrics)
@@ -221,7 +230,7 @@ class Session:
                 names = tuple(c['name'] for c in walk(n['children']) if c.get('name'))
                 return names if names and all(labels[k] == 1 for k in names) else None
 
-            for n in walk(nodes):
+            for n in walk(nodes) if retain else ():
                 # Retain the original estimate for an unchanged, visually stable crop.
                 x, y, w, h = n['box']
                 # A detector may alternate between a label and its enclosing
@@ -251,6 +260,8 @@ class Session:
                 issues.append('unresolved_region')
             if not native:
                 root['box'] = [0, 0, *image.size]
+        if transform.get('capture') == 'portal':
+            self.target.stream.check_open()
         if fixture and seed() != info:
             raise RuntimeError('STALE_FRAME')
         spaces = []

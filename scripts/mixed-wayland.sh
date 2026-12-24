@@ -2,12 +2,14 @@
 # Run inside a private dbus-run-session. Only the headless compositor is controlled.
 set -euo pipefail
 runtime=$(mktemp -d)
-export XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 WLR_RENDERER=pixman
+export XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=4 WLR_RENDERER=pixman
 export GDK_BACKEND=wayland GTK_MODULES=gail:atk-bridge
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
 cat >"$runtime/sway.conf" <<'CONF'
 output HEADLESS-1 mode 1280x800 pos 0 0 scale 1
 output HEADLESS-2 mode 2560x1600 pos 1280 0 scale 2
+output HEADLESS-3 mode 1600x1000 pos 2560 0 scale 1.25
+output HEADLESS-4 mode 1920x1200 pos 3840 0 scale 1.5
 default_border none
 for_window [title="^StudioDemo$"] floating enable, move to output HEADLESS-1
 for_window [title="^Options$"] floating enable, move to output HEADLESS-2
@@ -37,5 +39,5 @@ fi
 swaymsg -r -t get_outputs | python3 -c 'import json,sys
 outputs = {s["name"]: s["scale"] for s in json.load(sys.stdin)}
 print(outputs)
-assert outputs == {"HEADLESS-1": 1, "HEADLESS-2": 2}'
+assert outputs == {"HEADLESS-1": 1, "HEADLESS-2": 2, "HEADLESS-3": 1.25, "HEADLESS-4": 1.5}'
 MAGISTER_MIXED_TEST=1 python3 -u scripts/verify_live.py mixed "$@"

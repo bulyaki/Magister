@@ -18,6 +18,12 @@ cat >"$runtime/sway.conf" <<'CONF'
 output HEADLESS-1 mode 540x290 pos 0 0 scale 1
 default_border none
 CONF
+case ${MAGISTER_TEST_SCALE:-1} in
+    1) ;;
+    1.25) echo 'output HEADLESS-1 mode 1500x900 scale 1.25' >>"$runtime/sway.conf" ;;
+    1.5) echo 'output HEADLESS-1 mode 810x435 scale 1.5' >>"$runtime/sway.conf" ;;
+    *) echo "Unsupported test scale" >&2; exit 2 ;;
+esac
 pids=()
 cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -52,6 +58,23 @@ dbus-update-activation-environment XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR XDG_CONFI
 pids+=("$!")
 /usr/libexec/xdg-desktop-portal >"$runtime/portal.log" 2>&1 &
 pids+=("$!")
+portal=$!
 export MAGISTER_WAYLAND_CAPTURE=isolated-sway
 gdbus wait --session --timeout 8 org.freedesktop.portal.Desktop
-"$@"
+if [[ ${1:-} == --stop-portal ]]; then
+    # Terminate only our own child after the first successful cached read.
+    python3 -u scripts/verify_live.py portal_stop >"$runtime/probe" &
+    probe=$!
+    pids+=("$probe")
+    for i in {1..200}; do
+        if grep -qs 'Sharing active' "$runtime/probe"; then break; fi
+        kill -0 "$probe" || { cat "$runtime/probe"; exit 1; }
+        sleep .1
+    done
+    grep -q 'Sharing active' "$runtime/probe"
+    kill "$portal"
+    wait "$probe"
+    cat "$runtime/probe"
+else
+    "$@"
+fi

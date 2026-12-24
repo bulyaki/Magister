@@ -1,23 +1,12 @@
 """Local CPU inference. No implicit downloads or remote inference."""
 from copy import deepcopy
 import hashlib
-import os
 import time
 from pathlib import Path
 import tesserocr as tess
 from PIL import Image, ImageChops, ImageOps
 
-MODELS = Path(os.environ.get('MAGISTER_MODELS', 'models'))
-NANO = '572a31466a8cb8ea4199c6bebc9a03c2b1af6939af9621a60be4ff71ccfb264e'
-ENG = '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'
-
-
-def verified(name, digest):
-    path = MODELS / name
-    with path.open('rb') as file:
-        if hashlib.file_digest(file, 'sha256').hexdigest() != digest:
-            raise RuntimeError('MODEL_DIGEST_MISMATCH')
-    return path
+from model_loader import ENG, MODELS, detector, verified
 
 
 def load(path):
@@ -80,8 +69,13 @@ def flat_panels(image, rows):
     """Accept a cheap segmentation only when it explains the entire RGB frame."""
     if not rows or len(rows) > 64 or image.width*image.height > 4000000:
         return None
+    # Enclosing panels cannot touch the outside edge. Unequal corner
+    # colours already disprove a uniform background.
+    corner = image.getpixel((0, 0))
+    if any(abs(a-b) > 4 for a,b in zip(corner, image.getpixel((0, image.height-1)))):
+        return None
     gray = image.convert('L')
-    background = Image.new('RGB', image.size, image.getpixel((0, 0)))
+    background = Image.new('RGB', image.size, corner)
     panels = []
     for row in rows:
         box = enclosing_panel(gray, row['box'])
@@ -130,20 +124,6 @@ def bar_graph(image, row):
     return len(ink) >= 3 and len(heights) >= 3 and len(baselines) == 1
 
 
-def detector():
-    if not (MODELS/'nano.onnx').exists():
-        return None
-    import onnxruntime as ort
-    opts = ort.SessionOptions()
-    # The exported detector already has a fixed, optimized inference graph.
-    # Avoid rerunning costly graph rewrites on every worker start.
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    opts.intra_op_num_threads = 4
-    opts.add_session_config_entry('session.intra_op.allow_spinning', '0')
-    return ort.InferenceSession(str(verified('nano.onnx', NANO)), opts,
-                                providers=['CPUExecutionProvider'])
-
-
 class Engine:
     def __init__(self):
         verified('eng.traineddata', ENG)
@@ -152,36 +132,42 @@ class Engine:
         self.method = self.pending = None
         self.last_frame = None
 
-    def detect(self, image):
+    def detect(self, image, adaptive=False):
         if self.session is None:
             self.session = self.pending.result() if self.pending else detector()
             self.pending = None
         if not self.session:
             return []
-        import numpy as np
         width, height = image.size
-        scale = 640/max(image.size)
+        # Bound large live detector tensors separately from OCR. Static
+        # images and small surfaces retain the full 640-pixel model input.
+        edge = getattr(self.session, 'live_edge', 640) if adaptive and max(image.size) >= 1024 else 640
+        scale = edge/max(image.size)
         w, h = [max(1, round(v*scale)) for v in image.size]
         cw, ch = [max(160, (v+31)//32*32) for v in (w, h)]
         left, top = (cw-w)//2, (ch-h)//2
-        luma = np.asarray(image.resize((48, 48)).convert('L')).mean()
-        gamma = .6 + .4*np.clip((luma-70)/30, 0, 1)
-        pixels = np.asarray(image.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)/255
-        canvas = np.full((ch, cw, 3), 114/255, np.float32)
-        canvas[top:top+h, left:left+w] = pixels if gamma == 1 else pixels**gamma
-        logits, boxes = self.session.run(['logits', 'pred_boxes'],
-                                          {'pixel_values': canvas.transpose(2, 0, 1)[None]})
-        scores = 1/(1+np.exp(-np.clip(logits[0, :, 0], -50, 50)))
+        luma = sum(image.resize((48, 48)).convert('L').tobytes())/(48*48)
+        gamma = .6 + .4*max(0, min(1, (luma-70)/30))
+        resized = image.resize((w, h), Image.Resampling.BILINEAR)
+        if hasattr(self.session, 'predict'):
+            predictions = self.session.predict(resized, cw, ch, gamma)
+        else:
+            import numpy as np
+            pixels = np.asarray(resized, dtype=np.float32)/255
+            canvas = np.full((ch, cw, 3), 114/255, np.float32)
+            canvas[top:top+h, left:left+w] = pixels if gamma == 1 else pixels**gamma
+            logits, boxes = self.session.run(['logits', 'pred_boxes'],
+                                              {'pixel_values': canvas.transpose(2, 0, 1)[None]})
+            scores = 1/(1+np.exp(-np.clip(logits[0, :, 0], -50, 50)))
+            predictions = ((float(scores[i]), boxes[0, i]) for i in scores.argsort()[::-1] if scores[i] >= .45)
         found = []
-        for i in scores.argsort()[::-1]:
-            if scores[i] < .45:
-                break
-            x, y, bw, bh = map(float, boxes[0, i])
+        for score, bounds in predictions:
+            x, y, bw, bh = map(float, bounds)
             x0, y0 = max(0, round(((x-bw/2)*cw-left)/scale)), max(0, round(((y-bh/2)*ch-top)/scale))
             x1, y1 = min(width, round(((x+bw/2)*cw-left)/scale)), min(height, round(((y+bh/2)*ch-top)/scale))
             box = [x0, y0, x1-x0, y1-y0]
             if min(box[2:]) > 1 and not any(overlap(box, b['box']) > .8*max(area(box), area(b['box'])) for b in found):
-                found.append(region(box, float(scores[i])))
+                found.append(region(box, score))
         return sorted(found, key=lambda b: area(b['box']))
 
     def text(self, image):
@@ -207,8 +193,8 @@ class Engine:
         self.ocr.Clear()
         return rows
 
-    def inspect(self, image, *, adaptive=False, scale=1):
-        if not adaptive:
+    def inspect(self, image, *, adaptive=False, scale=1, cache=True):
+        if not adaptive or not cache:
             return self.infer(image, adaptive, scale)
         # Always capture again. Only reuse model output for the exact same
         # raster and scale in this worker. Do not retain the source image.
@@ -236,7 +222,7 @@ class Engine:
                                   Image.Resampling.BILINEAR)
         def timed_detect():
             began = time.perf_counter()
-            boxes = self.detect(image)
+            boxes = self.detect(image, adaptive)
             return boxes, (time.perf_counter()-began)*1000
 
         future = None

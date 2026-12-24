@@ -63,7 +63,14 @@ impl Inspector {
             let mut slot = self.slot.lock().unwrap();
             let s = slot.as_mut().context("SESSION_CLOSED")?;
             ensure!(s.store.read()?.session == id, "WRONG_SESSION");
-            f(s)
+            // A cached tree still contains pixels interpreted under a grant.
+            // Retire the session on grant loss, including during a refresh.
+            let result = s.check_portal().and_then(|()| f(s));
+            if result.is_err() && s.portal() && s.check_portal().is_err() {
+                s.store.close();
+                *slot = None;
+            }
+            result
         })())
     }
 }
