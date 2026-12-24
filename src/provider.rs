@@ -118,7 +118,7 @@ impl Worker {
             && q["app"] == "StudioDemo"
             && q.get("fresh").is_none()
         {
-            60
+            170
         } else {
             15
         };

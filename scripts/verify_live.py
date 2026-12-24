@@ -154,6 +154,37 @@ def popup():
             c.stop()
 
 
+def portal_bounds():
+    """Padded RGB stream with a decorated 37 by 21 client on two scales."""
+    sys.path.insert(0, 'platform')
+    from wayland import window_box
+    for scale in (1, 2):
+        token = os.urandom(48)
+        stride = 100*3+4
+        buf = bytearray(65*stride)
+        for i in range(16):
+            x = 7 + (i if i < 8 else 37-16+i)*scale
+            y = 11 if i < 8 else 11+20*scale
+            for row in range(scale):
+                pos = (y+row)*stride+x*3
+                buf[pos:pos+3*scale] = token[3*i:3*i+3]*scale
+
+        def read(key):
+            return window_box(buf, (100, 65), stride, (37*scale, 21*scale), key, scale)
+
+        assert read(token.hex()) == (7, 11, 7+37*scale, 11+21*scale)
+        for key in (' '*96, os.urandom(48).hex(), token.hex()):
+            if key == token.hex():
+                buf[pos] ^= 1  # Damage the opposite boundary.
+            try:
+                read(key)
+            except RuntimeError as error:
+                assert str(error) == 'PORTAL_SCOPE_MISMATCH'
+            else:
+                raise AssertionError('accepted a different or incomplete window')
+    print('Wayland bounds, padding and wrong-window rejection passed')
+
+
 def geometry():
     """Synthetic display layouts through the production coordinate functions."""
     from collections import namedtuple
@@ -253,5 +284,5 @@ def mixed():
 
 if __name__ == '__main__':
     for check in sys.argv[1:]:
-        {'branch': branch, 'application': application, 'mixed': mixed,
+        {'branch': branch, 'application': application, 'mixed': mixed, 'portal_bounds': portal_bounds,
          'geometry': geometry, 'displays': displays, 'popup': popup, 'extra': lambda: application(True)}[check]()

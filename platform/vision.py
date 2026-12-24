@@ -1,4 +1,5 @@
 """Local CPU inference. No implicit downloads or remote inference."""
+from copy import deepcopy
 import hashlib
 import os
 import time
@@ -101,6 +102,34 @@ def flat_panels(image, rows):
     return rows
 
 
+def bar_graph(image, row):
+    # Sparse OCR sometimes groups solid bars into a word. Only discard a
+    # weak line if its non-background columns are filled from one baseline
+    # in several colours and at least three distinct heights.
+    x, y, w, h = row['box']
+    if row['confidence'] >= .8 or h < 32 or w*h > 250000:
+        return False
+    crop = image.crop((x, y, x+w, y+h))
+    colors = crop.getcolors(16)
+    if not colors or len(colors) < 4:
+        return False
+    background = max(colors)[1]
+    ink, heights, baselines = set(), set(), set()
+    pixels = crop.load()
+    for i in range(w):
+        column = [j for j in range(h) if pixels[i, j] != background]
+        if column:
+            if column[-1]-column[0]+1 != len(column):
+                return False
+            color = pixels[i, column[0]]
+            if any(pixels[i, j] != color for j in column):
+                return False
+            ink.add(color)
+            heights.add(len(column))
+            baselines.add(column[-1])
+    return len(ink) >= 3 and len(heights) >= 3 and len(baselines) == 1
+
+
 def detector():
     if not (MODELS/'nano.onnx').exists():
         return None
@@ -121,6 +150,7 @@ class Engine:
         self.ocr = tess.PyTessBaseAPI(path=str(MODELS), lang='eng', psm=tess.PSM.SPARSE_TEXT)
         self.session = None
         self.method = self.pending = None
+        self.last_frame = None
 
     def detect(self, image):
         if self.session is None:
@@ -178,6 +208,25 @@ class Engine:
         return rows
 
     def inspect(self, image, *, adaptive=False, scale=1):
+        if not adaptive:
+            return self.infer(image, adaptive, scale)
+        # Always capture again. Only reuse model output for the exact same
+        # raster and scale in this worker. Do not retain the source image.
+        start = time.perf_counter()
+        key = (image.size, image.mode, scale, hashlib.sha256(image.tobytes()).digest())
+        if self.last_frame and self.last_frame[0] == key:
+            _, self.method, saved = self.last_frame
+            nodes = deepcopy(saved)
+            return nodes, dict(frameReuse=(time.perf_counter()-start)*1000)
+        checked = time.perf_counter()
+        nodes, metrics = self.infer(image, adaptive, scale)
+        # Normalization attaches IDs and removes local fields, so the cached
+        # detections must never share mutable state with a snapshot.
+        self.last_frame = key, self.method, deepcopy(nodes)
+        metrics['frameCheck'] = (checked-start)*1000
+        return nodes, metrics
+
+    def infer(self, image, adaptive, scale):
         start = time.perf_counter()
         # Work in logical pixels for high-density screens. Keep the detector
         # input and all reported rectangles in the original pixel space.
@@ -204,7 +253,7 @@ class Engine:
         if adaptive:
             # Sparse OCR can misread bars and icon strokes as short words.
             # Avoid promoting low-confidence lines to live controls.
-            rows = [row for row in rows if row['confidence'] >= .5]
+            rows = [row for row in rows if row['confidence'] >= .5 and not bar_graph(raster, row)]
         if raster is not image:
             for row in rows:
                 x, y, w, h = row['box']

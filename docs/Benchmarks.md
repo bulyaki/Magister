@@ -2,7 +2,31 @@
 
 24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
-## Complex canvas, Linux scale and popups
+## Large canvas and CPU contention
+
+The large 1200 × 720 canvas has a chart, a progress track and 24 initial OCR labels. The edit reveals a 25th. [Live checks](../PROGRESS.md) verified the whole label set, stable IDs and exact replay. The timed CLI checks require capture, model use and several anchor labels. Vision coverage is partial. Each MCP refresh captures live pixels, even when the image is unchanged. The worker retains one private copy of model results per session and reuses it only when a SHA-256 digest of the whole raster, pixel mode, dimensions and scale match. A changed frame runs the models again.
+
+| Release path | Cold p50 / p95 / max ms | Unchanged refresh p50 / p95 ms | Edit p50 / p95 ms | CLI / MCP snapshot bytes |
+| --- | ---: | ---: | ---: | ---: |
+| M4 Pro macOS 26.7 ARM64, 1× ScreenCaptureKit | 356.71 / 512.53 / 514.79 | 123.23 / 141.09 | 196.06 / 207.18 | 7713 / 16939 |
+| Ryzen 9 9950X Windows x64, PrintWindow | 354.17 / 383.49 / 515.73 | 30.90 / 32.16 | 92.59 / 109.98 | 8846 / 19405 |
+| Debian 13 ARM64 VM, X11, no added load | 220.70 / 251.27 / 262.45 | 14.56 / 16.44 | 104.23 / 113.73 | 7632 / 16765 |
+| Same VM, three CPU competitors | 408.18 / 723.27 / 1006.92 | 13.71 / 17.71 | 179.53 / 220.01 | 7632 / 16765 |
+| Same loaded VM, smaller 540 × 290 complex canvas | 313.52 / 436.00 / 528.39 | 6.34 / 11.37 | 141.73 / 221.78 | 1908 / 4261 |
+
+Each row uses 30 new processes, then 100 timed forced reads after five warmups in one MCP session. Ten alternating insertions and removals exercise changed pixels. Edit time covers the changes request through its last response byte, excluding fixture settling. The client checks revision, label presence and nonzero detector time on each edit. With ten samples, edit p95 is the maximum. Reported sizes are the last CLI and forced MCP snapshot sizes. Picker time is excluded. No interactive Wayland throughput is inferred.
+
+On the large canvas, p95 capture / frame comparison and result copy took 134.22 / 1.34 ms on Mac, 23.16 / 1.92 ms on Windows and 7.21 / 2.25 ms on loaded Linux. ScreenCaptureKit dominates the Mac refresh. The Mac and loaded Linux large cold p95 exceeded 500 ms. Even Windows recorded a launch over budget.
+
+### Loaded baseline
+
+The four-vCPU VM ran three additional single-threaded factorial loops for the measurement. With the same fixtures and the c692d3c worker, forced unchanged p95 was 196.29 ms for complex and 463.53 ms for large. Reusing inference reduced these to 11.37 and 17.71 ms. The baseline large edit required a resync and included a false chart label, so its payload and edit cost are not directly comparable.
+
+Cold p95 was 535.68 / 457.45 ms for complex / large at baseline, versus 436.00 / 723.27 ms in the final run. Two detector threads gave 781.45 / 758.25 ms, so the worker retains four. A separate two-thread run overlapping desktop setup reached 958.96 / 910.72 ms. Scheduling and host activity varied between runs. These results do not establish a consistent cold improvement.
+
+Run `python scripts/bench.py large` and `python scripts/bench.py --load 3 complex large` on a noninteractive capture path. The competitors stop at the end of the run or after five minutes. A premature exit fails the run. Concurrent client throughput remains unmeasured.
+
+## Earlier complex canvas, Linux scale and popups
 
 StudioDemo draws Export, Validate, a coloured bar chart and a progress track. It exposes the same canvas metadata as the flat test. The inspector must read the live pixels. The benchmark rejects offscreen rendering, missing labels, flat segmentation and OCR-only fallback. A separate live check compares the complete OCR label list before and after Project JSON appears and verifies exact replay. The estimates describe partial visual coverage.
 

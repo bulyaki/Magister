@@ -27,6 +27,7 @@ class Target:
     def __init__(self, info):
         self.transform = {}
         self.stream = None
+        self.portal_canvas = bool(os.getenv('WAYLAND_DISPLAY') and info.get('mode') == 'canvas')
         self.logical = None
         self.isolated = os.getenv('MAGISTER_WAYLAND_CAPTURE') == 'isolated-sway'
         self.branches = Branches()
@@ -37,12 +38,17 @@ class Target:
         self.notifications = 0
         self.pid = info['pid']
         self.handle = info.get('handle')
+        self.border = info.get('border')
         desk = Atspi.get_desktop(0)
         self.apps = [obj for i in range(desk.get_child_count())
                      if (obj := desk.get_child_at_index(i)) and obj.get_process_id() == self.pid]
         self.dirty = True
         self.listener = Atspi.EventListener.new(self.changed, None)
         self.events = False
+        # Paint changes have no AT-SPI event. Re-read this surface on the
+        # bounded poll interval and keep the portal on its own event loop.
+        if self.portal_canvas:
+            return
         for app in self.apps:
             try:
                 self.events |= bool(self.listener.register_with_app('object', None, app))
@@ -91,6 +97,10 @@ class Target:
         self.dirty = True
 
     def pump(self):
+        if self.portal_canvas:
+            if self.stream:
+                self.stream.check_open()
+            return False
         ctx = GLib.MainContext.default()
         for _ in range(64):
             if not ctx.iteration(False):
@@ -223,10 +233,12 @@ class Target:
             scope = sway_window(self.pid, isolated=True)
             if not scope or scope != self.transform or tuple(scope['logical']) != self.logical:
                 raise RuntimeError('PORTAL_SCOPE_MISMATCH')
+        elif not self.border:
+            raise RuntimeError('PORTAL_SCOPE_MISMATCH')
         try:
             if not self.stream:
                 self.stream = wayland.Stream(self.isolated)
-            image = self.stream.capture(expected)
+            image = self.stream.capture(expected, self.border, self.scale)
             if self.isolated and scope != sway_window(self.pid, isolated=True):
                 raise RuntimeError('STALE_FRAME')
             return image, dict(self.transform, capture='portal')

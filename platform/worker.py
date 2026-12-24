@@ -142,7 +142,7 @@ class Session:
             if not self.target:
                 self.target = platform_api().Target(info)
                 self.info = info
-            elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode')) or info['sequence'] < self.info['sequence']:
+            elif any(info.get(k) != self.info.get(k) for k in ('pid', 'handle', 'mode', 'border')) or info['sequence'] < self.info['sequence']:
                 raise RuntimeError('TARGET_CHANGED')
             dirty = False
             if self.last and hasattr(self.target, 'pump'):
@@ -213,16 +213,25 @@ class Session:
             previous = self.visual if transform == getattr(self, 'transform', None) else {}
             self.visual = {}
             labels = collections.Counter(n.get('name') for n in walk(nodes))
+            # A detected container may have no label of its own. Stable,
+            # unique descendant labels can disambiguate a jittering box.
+            def evidence(n):
+                if n.get('name'):
+                    return n['name'] if labels[n['name']] == 1 else None
+                names = tuple(c['name'] for c in walk(n['children']) if c.get('name'))
+                return names if names and all(labels[k] == 1 for k in names) else None
+
             for n in walk(nodes):
                 # Retain the original estimate for an unchanged, visually stable crop.
                 x, y, w, h = n['box']
                 # A detector may alternate between a label and its enclosing
                 # button. Require unique text, overlap and stable original pixels.
-                matches = [old for old in previous.values() if n.get('name')
-                           and old.get('name') == n['name'] and old['role'] == n['role']
+                label = evidence(n)
+                matches = [old for old in previous.values() if label
+                           and old['label'] == label and old['role'] == n['role']
                            and vision.overlap(old['box'], n['box']) >
                            .85*min(vision.area(old['box']), vision.area(n['box']))]
-                if len(matches) == 1 and labels[n['name']] == 1:
+                if len(matches) == 1:
                     old = matches[0]
                     a, b, c, d = old['box']
                     thumb = image.crop((a,b,a+c,b+d)).convert('L').resize((24,12)).tobytes()
@@ -231,7 +240,7 @@ class Session:
                         x,y,w,h = old['box']
                 key = ('pixels', n.get('name'), tuple(n['box']))
                 n['identity'] = key
-                self.visual[key] = dict(name=n.get('name'), role=n['role'], box=n['box'], confidence=n['confidence'],
+                self.visual[key] = dict(label=label, role=n['role'], box=n['box'], confidence=n['confidence'],
                                         thumb=image.crop((x,y,x+w,y+h)).convert('L').resize((24,12)).tobytes())
             for n in nodes:
                 if not any(k.get('box') and vision.overlap(k['box'], n['box']) > .75*vision.area(n['box'])

@@ -40,4 +40,4 @@ jobs:
           export MAGISTER_BIN="$PWD/target/release/magister" MAGISTER_PYTHON=/usr/bin/python3
           export MAGISTER_REQUIRE_NATIVE=1 GTK_MODULES=gail:atk-bridge GDK_BACKEND=x11
           dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/exercise.py native
-          dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/verify_live.py branch popup
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/verify_live.py branch popup portal_bounds

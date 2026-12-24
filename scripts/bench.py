@@ -1,4 +1,6 @@
 """Local measurements. MCP timer ends at the last byte, before client JSON parsing."""
+import argparse
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -8,7 +10,7 @@ import sys
 import tempfile
 import time
 from client import Client
-from exercise import fixture, transition, exe
+from exercise import fixture, transition, exe, locate
 
 out = Path(os.getenv('MAGISTER_SAMPLES','samples'))/sys.platform
 out.mkdir(exist_ok=True, parents=True)
@@ -96,16 +98,18 @@ def live(mode):
         def cold():
             data = subprocess.check_output([exe,'snapshot','--app','StudioDemo'])
             assert b'Export' in data
-            if mode in ('canvas', 'complex'):
+            if mode in ('canvas', 'complex', 'large'):
                 assert b'"capture":true' in data and b'"ocr"' in data and b'fixture_offscreen_render' not in data
-            if mode == 'complex':
+            if mode in ('complex', 'large'):
                 assert b'Validate' in data and b'flat_panels' not in data and b'geometry_only' not in data
+            if mode == 'large':
+                assert b'Archive' in data and b'Library' in data and b'Save' in data
             return len(data)
         trials('cold_'+mode+'_cli',30,cold)
         c = Client()
         try:
             status = c.call('open',app='StudioDemo')
-            if mode == 'complex':
+            if mode in ('complex', 'large'):
                 assert status['timingsMs']['detection'] > 0
                 assert not {'flat_panels', 'geometry_only'}.intersection(status['issues'])
             sid = status['session']
@@ -116,6 +120,7 @@ def live(mode):
                 if i>=5:
                     totals.append(c.elapsed)
                     size = c.size
+                assert tree['rev'] == 1
                 times = c.call('status',session=sid)['timingsMs'] or {}
                 if i>=5:
                     for k,v in times.items():
@@ -124,20 +129,55 @@ def live(mode):
             for k,v in phases.items():
                 if any(v):
                     record(mode+'_'+k,v)
-            transition(base)
-            changes = c.call('changes', session=sid, **{'from':1})
-            assert changes['kind']=='changes'
-            record(mode+'_edit_after_settle',[c.elapsed],c.size)
+            edits = []
+            for i in range(10 if mode in ('complex', 'large') else 1):
+                opened = i % 2 == 0
+                transition(base, opened)
+                changes = c.call('changes', session=sid, **{'from':i+1})
+                edits.append(c.elapsed)
+                size = c.size
+                assert changes['kind'] == 'changes'
+                tree = c.call('snapshot', session=sid)
+                assert tree['rev'] == i+2 and bool(locate(tree, 'Project JSON')) == opened
+                if mode in ('complex', 'large'):
+                    assert c.call('status', session=sid)['timingsMs']['detection'] > 0
+            record(mode+'_edit_after_settle', edits, size)
             c.call('close',session=sid)
         finally:
             c.stop()
 
 
+@contextmanager
+def contention(count):
+    """Run bounded, single-threaded CPU competitors only for this measurement."""
+    workers = []
+    try:
+        for _ in range(count):
+            workers.append(subprocess.Popen([sys.executable, '-c',
+                'import math,time; end=time.monotonic()+300\n'
+                'while time.monotonic()<end: math.factorial(8000)']))
+        if workers:
+            time.sleep(.5)
+            print('CPU competitors', count, 'logical CPUs', os.cpu_count(), flush=True)
+        yield
+        assert all(p.poll() is None for p in workers), 'load ended early'
+    finally:
+        for p in workers:
+            if p.poll() is None:
+                p.terminate()
+            p.wait()
+
+
 if __name__ == '__main__':
-    for name in sys.argv[1:]:
-        if name == 'cache':
-            mcp()
-        elif name == 'images':
-            images()
-        else:
-            live(name)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--load', type=int, choices=range(9), default=0)
+    parser.add_argument('modes', nargs='+')
+    args = parser.parse_args()
+    with contention(args.load):
+        for name in args.modes:
+            if name == 'cache':
+                mcp()
+            elif name == 'images':
+                images()
+            else:
+                live(name)

@@ -6,12 +6,20 @@ from pathlib import Path
 
 base = Path(os.environ['MAGISTER_FIXTURE'])
 base.mkdir(parents=True, exist_ok=True, mode=0o700)
-complex_scene = sys.argv[1] == 'complex'
+large = sys.argv[1] == 'large'
+width, height = (1200, 720) if large else (540, 290)
+complex_scene = large or sys.argv[1] == 'complex'
 popup_mode = sys.argv[1] == 'popup'
-mode = {'complex': 'canvas', 'popup': 'native'}.get(sys.argv[1], sys.argv[1])
+mode = {'large': 'canvas', 'complex': 'canvas', 'popup': 'native'}.get(sys.argv[1], sys.argv[1])
 assert mode in ('native', 'canvas', 'sdk')
 opened = renamed = False
 generation = 0
+# The window picker does not attest a PID. Two small independent colour
+# strips let the inspector verify this test surface inside a padded stream.
+border = None
+if (sys.platform == 'linux' and mode == 'canvas' and os.getenv('WAYLAND_DISPLAY')
+        and os.getenv('MAGISTER_WAYLAND_CAPTURE') != 'isolated-sway'):
+    border = os.urandom(48)
 labels = ['Export', 'Project JSON']
 boxes = [(50, 40, 210, 56), (50, 115, 280, 56)]
 
@@ -20,24 +28,38 @@ def controls():
     yield from zip(labels[:1+opened], boxes)
     if complex_scene:
         yield 'Validate', (50, 200, 210, 56)
+    if large:
+        for i, label in enumerate(('Import', 'Archive', 'Preview', 'Publish', 'Balance', 'History',
+                                   'Review', 'Restore', 'Settings', 'Details', 'Search', 'Compare',
+                                   'Cancel', 'Filters', 'Refresh', 'Summary', 'Report', 'Options',
+                                   'Record', 'Browse', 'Library', 'Save')):
+            if i < 6:
+                yield label, (640+275*(i%2), 40+80*(i//2), 230, 56)
+            else:
+                yield label, (50+290*((i-6)%4), 345+85*((i-6)//4), 230, 56)
 
 
 def graphics_rects():
     # Non-text geometry, unequal bar heights, coloured outlines and a track.
     if complex_scene:
-        yield (0, 0, 540, 9), (31, 48, 78)
+        yield (0, 0, width, 9), (31, 48, 78)
         yield (334, 41, 176, 130), (224, 232, 245)
-        for i, height in enumerate((39, 61, 42, 90, 79, 100)):
-            yield (351+i*24, 153-height, 15, height), (38, 94+i*13, 163)
+        for i, bar in enumerate((39, 61, 42, 90, 79, 100)):
+            yield (351+i*24, 153-bar, 15, bar), (38, 94+i*13, 163)
         yield (334, 221, 176, 12), (211, 220, 238)
         yield (334, 221, 108, 12), (46, 117, 181)
+        if large:
+            yield (0, 295, width, 5), (46, 117, 181)
+            yield (0, 310, width, 410), (245, 248, 252)
 
 
 def publish(handle, scale=1):
     global generation
     generation += 1
     data = dict(version=1, pid=os.getpid(), handle=handle, mode=mode,
-                scale=scale, size=[round(540*scale),round(290*scale)], sequence=generation)
+                scale=scale, size=[round(width*scale),round(height*scale)], sequence=generation)
+    if border:
+        data['border'] = border.hex()
     if mode == 'sdk':
         data['items'] = [
             dict(key='file.export' if i == 0 else 'export.project',
@@ -129,10 +151,10 @@ if sys.platform == 'darwin':
     app = A.NSApplication.sharedApplication()
     app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
     window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-        ((140, 220), (540, 290)), A.NSWindowStyleMaskBorderless, A.NSBackingStoreBuffered, False)
+        ((140, 220), (width, height)), A.NSWindowStyleMaskBorderless, A.NSBackingStoreBuffered, False)
     window.setTitle_('StudioDemo')
     window.setHasShadow_(False)
-    view = Surface.alloc().initWithFrame_(((0, 0), (540, 290)))
+    view = Surface.alloc().initWithFrame_(((0, 0), (width, height)))
     window.setContentView_(view)
     buttons = []
     if mode == 'native':
@@ -173,7 +195,7 @@ elif sys.platform == 'win32':
     window = Form()
     window.Text = 'StudioDemo'
     window.FormBorderStyle = getattr(FormBorderStyle, 'None')
-    window.ClientSize = Size(540, 290)
+    window.ClientSize = Size(width, height)
     window.BackColor = Color.White
     font = Font('Segoe UI', 17)
     buttons = []
@@ -235,7 +257,7 @@ elif sys.platform == 'win32':
             if mode == 'canvas' and not ctypes.windll.user32.IsWindowVisible(window.Handle.ToInt32()):
                 from System.Drawing import Bitmap, Graphics
                 from System.Drawing.Imaging import ImageFormat
-                bitmap = Bitmap(540, 290)
+                bitmap = Bitmap(width, height)
                 try:
                     graphics = Graphics.FromImage(bitmap)
                     try:
@@ -260,7 +282,7 @@ else:
     from gi.repository import Gtk, GLib, Atk
     win = Gtk.Window(title='StudioDemo')
     win.set_decorated(False)
-    win.set_default_size(540, 290)
+    win.set_default_size(width, height)
     panel = Gtk.Fixed()
     win.add(panel)
     buttons = []
@@ -274,7 +296,7 @@ else:
             buttons.append(b)
     else:
         area = Gtk.DrawingArea()
-        area.set_size_request(540, 290)
+        area.set_size_request(width, height)
 
         def paint(widget, ctx):
             ctx.set_source_rgb(1, 1, 1)
@@ -291,6 +313,12 @@ else:
                 ctx.set_font_size(24)
                 ctx.move_to(box[0]+20, box[1]+35)
                 ctx.show_text(label)
+            if border:
+                for i in range(16):
+                    color = border[3*i:3*i+3]
+                    ctx.set_source_rgb(*[v/255 for v in color])
+                    ctx.rectangle(i if i < 8 else width-16+i, 0 if i < 8 else height-1, 1, 1)
+                    ctx.fill()
         area.connect('draw', paint)
         panel.put(area, 0, 0)
     win.show_all()

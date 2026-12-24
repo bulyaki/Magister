@@ -38,10 +38,14 @@ def fixture(mode):
                 p.wait()
 
 
-def transition(base):
-    (base/'open').touch()
+def transition(base, opened=True):
+    sequence = json.loads((base/'surface.json').read_bytes())['sequence']
+    if opened:
+        (base/'open').touch()
+    else:
+        (base/'open').unlink()
     for _ in range(100):
-        if json.loads((base/'surface.json').read_bytes())['sequence'] > 1:
+        if json.loads((base/'surface.json').read_bytes())['sequence'] > sequence:
             time.sleep(.2)
             return
         time.sleep(.04)
@@ -69,6 +73,10 @@ def run(mode, dest):
             assert call('find', selector={'name':'Export'})['matches'][0]['id'] == old['id']
             assert call('snapshot', subtree=old['id'])['root'] == old
             assert call('status')['rev'] == 1
+            if mode in ('complex', 'large'):
+                assert call('snapshot', refresh=True) == before
+                costs = call('status')['timingsMs']
+                assert costs['capture'] > 0 and costs['frameReuse'] > 0 and costs['detection'] == 0
             if mode == 'sdk':
                 watcher = subprocess.Popen([exe,'watch','--app','StudioDemo','--count','2'], stdout=subprocess.PIPE)
                 baseline = json.loads(watcher.stdout.readline())
@@ -79,9 +87,18 @@ def run(mode, dest):
             print(mode, 'sources',old['sources'], 'coverage',opened['coverage'],'issues',opened['issues'],
                   'ms',round(c.elapsed,3), 'change', change['kind'],flush=True)
             assert len(locate(after, 'Project JSON')) == 1, after
-            if mode == 'complex':
-                for tree, expected in [(before, {'Export', 'Validate'}),
-                                       (after, {'Export', 'Validate', 'Project JSON'})]:
+            if mode in ('complex', 'large'):
+                expected = {'Export', 'Validate'}
+                if mode == 'large':
+                    expected.update('Import Archive Preview Publish Balance History Review Restore Settings Details '
+                                    'Search Compare Cancel Filters Refresh Summary Report Options Record Browse Library Save'.split())
+                    assert before['spaces'][0]['width'] >= 1200
+                    assert before['spaces'][0]['height'] >= 720
+                for label in expected:
+                    a, = locate(before, label)
+                    b, = locate(after, label)
+                    assert a['id'] == b['id'], label
+                for tree, expected in [(before, expected), (after, expected | {'Project JSON'})]:
                     assert tree['capabilities']['capture'] and 'flat_panels' not in tree['issues']
                     nodes, _ = replay.index(tree)
                     labels = [n['name'] for n in nodes.values() if 'ocr' in n['sources']]
