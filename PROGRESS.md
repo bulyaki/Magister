@@ -4,6 +4,18 @@
 
 ## Current milestone
 
+The [large canvas benchmark](docs/Benchmarks.md#repeated-large-canvas-measurements) now counts individual 500 ms misses. With three competing CPU processes and two batches of 30 cold launches, Windows had 60/60 below target, Mac 58/60 and Linux 52/60. Windows and Mac passed p95 twice. The four-vCPU Linux VM recorded 439.52 and 699.59 ms p95. Consistency remains open. Model startup and detection overlap, and one-shot Mac inference threads use user-initiated QoS.
+
+A 540 × 290 StudioDemo window passed stock Wayland capture, an identical refresh, an edit, stable Export and Validate IDs, and exact delta replay on both nested desktops. The user selected the window in each picker. Mutter reported a 125% output and supplied a 1080 × 580 client at 2×. KScreen reported 150% and KWin supplied 810 × 435 at 1.5×. These were virtual displays with software rendering. The tests read compositor settings independently of the stream.
+
+The portal transform reports pixels per logical unit in the verified client crop. The fixture paints 16 random four-unit colour blocks. The worker checks both opposite corners at a common quarter-step scale and tolerates filtering on the outermost pixel of each block. Synthetic checks include padding, edge loss, mismatched tokens and a damaged opposite corner. No permission has been added for general application pixels.
+
+**KDE user revocation is still open.** The first KDE tray lacked a working watcher. Stopping just its backend left the main portal alive and cached reads succeeded until timeout. The worker now also monitors the desktop backend owner. On a second KDE grant the tray indicator was present, but no revocation was observed before timeout. The isolated Sway checks stopped the backend and the public portal separately. Both returned `PORTAL_CLOSED` on a cached read and then `SESSION_CLOSED` for cached changes, find, status and fresh snapshot. Neither is evidence of a KDE tray stop. The earlier GNOME user revocation remains a separate result.
+
+The new [accuracy measurements](docs/Benchmarks.md#independent-detector-and-ocr-checks) cover ten synthetic scenes and 264 controls at each of two detector resolutions on each OS. At 640 pixels the detector matched 240/264 controls on each platform, but correctly labelled button recall was only 49–55%. Mixed-size text at 1080p remains a major gap.
+
+### Previous milestone at b02d703
+
 GNOME revocation, fractional Sway coordinates and capture, physical mixed-density Mac displays and hardware-backed browser tests passed. See [Benchmarks](docs/Benchmarks.md) for large-canvas latency under three CPU competitors.
 
 The 1200 × 720 cold p95 was 386.97 ms on Windows and 411.75 ms on the Mac. In the four-vCPU Linux guest it ranged from 480.09 to 1047.52 ms across two integrated runs. The Linux repeat met 500 ms with one 1142 ms outlier. The target remains sensitive to host contention.
@@ -75,7 +87,7 @@ The following tests used unmodified distro portal backends and compositors neste
 * GNOME Shell 48.7 with xdg-desktop-portal-gnome 48.0 supplied an 800 × 600 backing buffer for a 540 × 290 client during diagnosis. Strict buffer equality initially rejected it.
 * KWin 6.3.6 with xdg-desktop-portal-kde 6.3.5 needed OpenGL compositing for streaming. A cloned VM used Debian's generic ARM64 kernel, vgem, Mesa llvmpipe and an X11 parent with DRI3 on the primary virtual DRM device. The cloud kernel lacked a render device.
 
-Both tests required the current StudioDemo corner colours at the expected client dimensions. A missing or mismatched mark blocks analysis. A separate test checks offsets, padded stride, 1× and 2×, an incorrect token and damage at the far corner. These marks are specific to this fixture and provide no OS authentication. The two stock runs preceded the final checks for absent or malformed marks and the restoration of four detector threads. They did not exercise physical GPUs, fractional scale, interactive cancellation, revocation or a live wrong-window selection.
+Both tests required the current StudioDemo corner colours at the expected client dimensions. A missing or mismatched mark blocks analysis. A separate test checks offsets, padded stride, quarter steps from 1× to 2×, an incorrect token and damage at the far corner. These marks are specific to this fixture and provide no OS authentication. The two stock runs preceded the final checks for absent or malformed marks and the restoration of four detector threads. They did not exercise physical GPUs, fractional scale, interactive cancellation, revocation or a live wrong-window selection.
 
 The integration script starts a private session bus, PipeWire, WirePlumber, portal and single headless Sway output. Only this test mode requests that output. The worker requires exactly one visible PID-owned fixture window filling it and checks scope before and after acquisition. The GPU-less VM's stock xdg-desktop-portal-wlr could not negotiate DMA-BUF. A test-local 0.7.1 build used screencopy v2, shared memory and unconditional frame copies for static scenes. This backend is neither installed globally nor shipped. Both live canvas modes passed capture, OCR, the edit and exact replay. No interactive chooser delay is included.
 
@@ -92,11 +104,14 @@ python3 scripts/exercise.py complex  # in each stock Wayland session, share only
 python scripts/verify_live.py displays display_canvas  # macOS, two displays
 python scripts/browser.py --gpu  # requires WebGL2 and a supported hardware renderer
 python3 scripts/verify_live.py portal_stop  # share StudioDemo and stop when prompted
+python3 scripts/verify_live.py portal_fractional  # uniform fractional GNOME or KDE, stop on KDE
+python scripts/accuracy.py  # configured vision environment
 dbus-run-session -- bash scripts/mixed-wayland.sh branch application extra popup
 bash scripts/portal-wayland.sh python3 scripts/exercise.py canvas complex
 MAGISTER_TEST_SCALE=1.25 bash scripts/portal-wayland.sh python3 scripts/exercise.py large
 MAGISTER_TEST_SCALE=1.5 bash scripts/portal-wayland.sh python3 scripts/exercise.py complex
 bash scripts/portal-wayland.sh --stop-portal
+bash scripts/portal-wayland.sh --stop-backend
 ```
 
 The native test checks the original Export button, newly visible Project JSON menu item, source, role, local bounds, actual event receipt, stable identity, exact replay and handle rejection after close. Three OS families passed the five Rust contract test groups. The original contract includes nine schema admissions, six schema rejections, sixteen replay rejections and the exact revision 41 to 42 transition.
@@ -128,8 +143,8 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 
 ## Next implementation steps
 
-1. Test KDE revocation, in-flight grant loss, interactive denial, wrong-window selection, fractional window streams and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+1. Verify KDE user revocation and backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
+2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Recover mixed-size captions without merging adjacent controls and test real application accuracy. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

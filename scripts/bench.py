@@ -23,6 +23,8 @@ def record(name, values, size=None):
     result = dict(n=len(values), bytes=size)
     for q in [50,95,99]:
         result['p'+str(q)] = round(ordered[math.ceil(q*len(values)/100)-1], 5)
+    if name.startswith('cold_'):
+        result.update(maxMs=round(ordered[-1], 5), atOrAbove500ms=sum(t >= 500 for t in values))
     results[name] = result
     print(name, result, flush=True)
     (out/'bench.json').write_text(json.dumps(results, indent=2)+'\n')

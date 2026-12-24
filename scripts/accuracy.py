@@ -1,0 +1,211 @@
+"""Measure live detector and OCR accuracy on local, independently drawn controls.
+
+Run python scripts/accuracy.py >accuracy.json. Optional --bridge accepts a
+trusted detector.so from the matching release build. No display is required.
+"""
+import argparse
+from collections import Counter
+from importlib.metadata import version
+from importlib.util import find_spec
+import json
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageDraw, ImageFont
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'platform'))
+import model_loader
+import native_detector
+import vision
+
+
+# Each row defines columns, rows, control width and height, text size and gap.
+LAYOUTS = {
+    'regular': (4, 3, 208, 56, 23, 48),
+    'small': (8, 4, 82, 26, 13, 43),
+    'dense': (8, 5, 125, 36, 17, 8),
+}
+WORDS = 'Mute Reset Back Open Zoom Undo Redo Next Load Stop Play Copy Paste Edit Print Send'.split()
+FONT = {'darwin': '/System/Library/Fonts/Supplemental/Arial.ttf',
+        'win32': 'C:/Windows/Fonts/arial.ttf'}.get(
+            sys.platform, '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+
+
+def scenes():
+    for dark in (False, True):
+        theme = 'dark' if dark else 'light'
+        background, panel, ink, rim = (
+            ('#181920', '#353747', '#f1f6ff', '#9196aa') if dark else
+            ('#f4f6fa', '#ffffff', '#182541', '#7888a5'))
+        for layout in (*LAYOUTS, 'mixed', 'decoys'):
+            width, height = (1920, 1080) if layout == 'mixed' else (1280, 720)
+            image = Image.new('RGB', (width, height), background)
+            draw = ImageDraw.Draw(image)
+            # Static decoration is intentionally present even in the negative
+            # scenes. It is never a control and contributes no expected text.
+            draw.rectangle((0, 0, width-1, 13), fill='#4074be')
+            draw.line((32, height-166, width-32, height-166), fill=rim, width=2)
+            for i, bar in enumerate((63, 24, 47, 58, 31, 76, 13, 53)):
+                draw.rectangle((46+i*28, height-40-bar, 63+i*28, height-41),
+                               fill=('#327abc', '#35969a', '#dd9154')[i%3])
+            arc = (width-248, height-142, width-140, height-34)
+            draw.arc(arc, 0, 247, fill='#4c80ae', width=13)
+            draw.arc(arc, 252, 352, fill='#59a894', width=13)
+            truth = []
+            fonts = {}
+
+            def button(x, y, w, h, size):
+                if size not in fonts:
+                    fonts[size] = ImageFont.truetype(FONT, size)
+                label = WORDS[len(truth)%len(WORDS)]  # repeated captions require location
+                draw.rounded_rectangle((x, y, x+w-1, y+h-1), radius=5,
+                                       fill=panel, outline=rim, width=1)
+                draw.text((x+w//2, y+h//2), label, fill=ink, font=fonts[size], anchor='mm')
+                truth.append(((x, y, w, h), label))
+
+            if layout == 'mixed':
+                sizes = [(52, 18, 11), (84, 28, 14), (130, 38, 18), (222, 56, 23)]
+                for row, centre in enumerate((64, 146, 503, 766)):
+                    x = (20, 121, 262, 93)[row]
+                    for col in range(12):
+                        w, h, size = sizes[(row+col)%len(sizes)]
+                        button(x, centre-h//2, w, h, size)
+                        x += w+15
+            elif layout in LAYOUTS:
+                cols, rows, w, h, size, gap = LAYOUTS[layout]
+                x0 = (width-cols*w-(cols-1)*gap)//2
+                y0 = (height-166-rows*h-(rows-1)*gap)//2
+                for i in range(rows*cols):
+                    button(x0+(i%cols)*(w+gap), y0+(i//cols)*(h+gap), w, h, size)
+            yield f'{theme}_{layout}', image, truth
+
+
+def iou(a, b):
+    x, y, w, h = a
+    u, v, s, t = b
+    intersection = max(0, min(x+w, u+s)-max(x, u))*max(0, min(y+h, v+t)-max(y, v))
+    return intersection/(w*h+s*t-intersection)
+
+
+def matches(truth, predictions, metric):
+    """Maximum cardinality matching. A duplicate is an extra prediction."""
+    links = []
+    for expected, name in truth:
+        x, y, w, h = expected
+        candidates = []
+        for j, (box, label) in enumerate(predictions):
+            if metric != 'detector' and name != label:
+                continue
+            score = iou(expected, box)
+            if metric == 'ocr':
+                u, v, s, t = box
+                if not (x <= u+s/2 < x+w and y <= v+t/2 < y+h):
+                    continue
+            elif score < .5:
+                continue
+            candidates.append((score, j))
+        links.append(sorted(candidates, reverse=True))
+    assigned = {}
+
+    def assign(i, visited):
+        for _, j in links[i]:
+            if j in visited:
+                continue
+            visited.add(j)
+            if j not in assigned or assign(assigned[j], visited):
+                assigned[j] = i
+                return True
+        return False
+
+    hits = sum(assign(i, set()) for i in range(len(truth)))
+    return Counter(tp=hits, fp=len(predictions)-hits, fn=len(truth)-hits)
+
+
+def summary(counts):
+    tp, fp, fn = counts['tp'], counts['fp'], counts['fn']
+    return dict(tp=tp, fp=fp, fn=fn,
+                precision=round(tp/(tp+fp), 5) if tp+fp else None,
+                recall=round(tp/(tp+fn), 5) if tp+fn else None)
+
+
+class InputProbe:
+    """Check the actual tensor dimensions in either production CPU path."""
+    def __init__(self, session, edge):
+        self.session = session
+        self.live_edge = edge
+        if hasattr(session, 'predict'):
+            self.predict = self.native
+
+    def native(self, image, cw, ch, gamma):
+        self.tensor = (cw, ch)
+        return self.session.predict(image, cw, ch, gamma)
+
+    def run(self, outputs, inputs):
+        self.tensor = inputs['pixel_values'].shape[:1:-1]
+        return self.session.run(outputs, inputs)
+
+
+class Measurement(vision.Engine):
+    def detect(self, image, adaptive=False):
+        boxes = super().detect(image, adaptive)
+        # Preserve detector boxes before optional OCR expansion or grouping.
+        self.boxes = [(tuple(n['box']), None) for n in boxes]
+        return boxes
+
+
+def walk(nodes):
+    for node in nodes:
+        yield node
+        yield from walk(node['children'])
+
+
+def evaluate(session, edge):
+    engine = Measurement()
+    engine.session = probe = InputProbe(session, edge)
+    totals = {name: Counter() for name in ('detector', 'ocr', 'button')}
+    results = {}
+    for name, image, truth in scenes():
+        probe.tensor = None
+        nodes, _ = engine.inspect(image, adaptive=True, cache=False)
+        assert engine.method == 'onnx' and probe.tensor and max(probe.tensor) == edge
+        labels = [n for n in walk(nodes) if 'ocr' in n['sources']]
+        outputs = {'detector': engine.boxes,
+                   'ocr': [(n['box'], n['name']) for n in labels],
+                   'button': [(n['box'], n['name']) for n in labels if n['role'] == 'button']}
+        row = dict(controls=len(truth), imageWH=image.size, tensorWH=probe.tensor)
+        for metric, predictions in outputs.items():
+            counts = matches(truth, predictions, metric)
+            totals[metric].update(counts)
+            row[metric] = summary(counts)
+        results[name] = row
+    return dict(scenes=results, aggregate={k: summary(v) for k,v in totals.items()})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bridge', type=Path, help='trusted release detector.so on macOS or Linux')
+    args = parser.parse_args()
+    if args.bridge:
+        base = Path(find_spec('onnxruntime').origin).parent/'capi'
+        filename = 'libonnxruntime.1.32.0.dylib' if sys.platform == 'darwin' else 'libonnxruntime.so.1.32.0'
+        model = model_loader.verified('nano.onnx', model_loader.NANO)
+        session = native_detector.Detector((args.bridge.resolve(), base/filename), model)
+    else:
+        session = model_loader.detector()
+    if session is None:
+        raise SystemExit('Aether v6 Nano is required')
+    report = dict(platform=sys.platform, font=Path(FONT).name,
+                  runtime=version('onnxruntime'), tesseract=vision.tess.tesseract_version().splitlines()[0],
+                  backend='native' if hasattr(session, 'predict') else 'python',
+                  detector='IoU >= 0.5', ocr='exact caption and predicted centre inside control',
+                  button='inferred button with exact caption and IoU >= 0.5',
+                  results={edge: evaluate(session, edge) for edge in (512, 640)})
+    print(json.dumps(report, indent=2))
+    for result in report['results'].values():
+        regular = result['scenes']['light_regular']
+        assert regular['detector']['tp'] and regular['button']['tp']
+        assert regular['ocr']['tp'] >= regular['controls']*2/3
+
+
+if __name__ == '__main__':
+    main()

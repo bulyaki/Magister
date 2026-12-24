@@ -30,6 +30,7 @@ jobs:
           python scripts/models.py
           export MAGISTER_BIN="$PWD/target/release/magister" MAGISTER_PYTHON="$(which python)"
           python scripts/exercise.py images
+          python scripts/accuracy.py
           python scripts/smoke.py
 
       - name: Native GTK inspection under X11

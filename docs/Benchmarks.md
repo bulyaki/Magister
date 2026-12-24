@@ -2,7 +2,41 @@
 
 24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
-## Large canvas under three CPU competitors
+## Repeated large canvas measurements
+
+Run `python scripts/bench.py --load 3 large` twice with the vision environment and live fixture configured. Each row includes 30 cold processes, 100 forced unchanged refreshes after five warmups and 10 edits after the fixture settled. All three additional single-threaded CPU competitors ran throughout. The 1200 × 720 canvas and detector thresholds were unchanged. Cold probes check anchor labels, model use and capture. The separate `python scripts/exercise.py large` check verifies all 24 initial labels, the 25th after editing, stable IDs and replay. Coverage remains partial.
+
+| Platform and batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms | CLI / MCP bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows x64, 32 CPUs, 1 | 373.60 / 395.73 / 406.26 | 0 | 30.69 / 33.00 | 100.59 / 126.94 | 8846 / 19405 |
+| Windows, 2 | 369.06 / 393.78 / 401.51 | 0 | 30.79 / 32.87 | 101.35 / 125.17 | 8846 / 19405 |
+| macOS ARM64, 12 CPUs, 1 | 341.33 / 433.79 / 508.24 | 1 | 138.45 / 185.73 | 200.79 / 223.12 | 7713 / 16939 |
+| macOS, 2 | 352.80 / 425.43 / 568.79 | 1 | 116.44 / 140.42 | 220.47 / 250.00 | 7713 / 16939 |
+| Debian ARM64 X11 VM, 4 vCPUs, 1 | 349.25 / 439.52 / 622.62 | 1 | 13.77 / 17.67 | 197.63 / 244.72 | 7862 / 17265 |
+| Debian VM, 2 | 371.13 / 699.59 / 721.31 | 7 | 18.29 / 32.79 | 206.45 / 245.55 | 7862 / 17265 |
+
+The worker now queues OCR initialization first, then detector initialization. It reuses the two loader threads so detection can overlap remaining OCR startup and high-density resizing. OCR timing includes any remaining initialization wait. These phases overlap. Mac one-shot inference threads request user-initiated QoS. No persistent model process served the cold runs.
+
+Both Windows and Mac batches met the p95 target. **Linux missed it on the repeat.** Only Windows stayed below 500 ms for every final sample. In development, detector-first p95 was 683.60 and 555.10 ms on Linux, plus 663.53 ms with both guests running. Windows recorded 372.94, 384.62 and 384.27 ms with one 515.94 ms launch. Before the Mac scheduling change p95 was 632.07 and 596.17 ms. Both VMs were off for the Mac runs. The shared Mac reported 9.8% CPU idle and 254 MB unused during one earlier batch. Host contention varies and these sequential comparisons cannot isolate a scheduling effect. Wayland chooser time is excluded because the Linux measurements used X11.
+
+## Independent detector and OCR checks
+
+Run `python scripts/accuracy.py` in the configured vision environment. On macOS and Linux, add `--bridge /path/to/detector.so` to use the matching release build's CPU bridge. The script prints per-scene and pooled counts. Each input edge is tested on the same 264 controls across ten synthetic scenes. Eight 1280 × 720 scenes cover light and dark regular, small, dense and decoration-only layouts. Two 1920 × 1080 scenes mix four button sizes and repeated captions.
+
+The table gives precision / recall percentages. Each expected control and prediction can match only once. Raw regions require intersection over union of at least 0.5. Localized OCR requires an exact caption with its predicted centre in the expected control. The final button must have the right role, exact caption and at least 0.5 overlap by intersection over union.
+
+| CPU path and font | Edge | Raw regions | Localized OCR | Labelled buttons |
+| --- | ---: | ---: | ---: | ---: |
+| macOS ARM64, Arial | 512 | 86.23 / 90.15 | 62.36 / 62.12 | 93.53 / 49.24 |
+| macOS ARM64, Arial | 640 | 88.89 / 90.91 | 62.36 / 62.12 | 97.22 / 53.03 |
+| Debian ARM64, DejaVu Sans | 512 | 85.87 / 89.77 | 60.38 / 60.61 | 91.03 / 53.79 |
+| Debian ARM64, DejaVu Sans | 640 | 89.22 / 90.91 | 60.38 / 60.61 | 92.99 / 55.30 |
+| Windows x64, Arial | 512 | 86.55 / 90.15 | 58.92 / 57.58 | 88.24 / 45.45 |
+| Windows x64, Arial | 640 | 88.89 / 90.91 | 58.92 / 57.58 | 92.14 / 48.86 |
+
+All used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5.5.0. Windows used the Python binding and Tesseract 5.5.4. Mac used Tesseract 5.5.4 and produced identical scene counts through both bindings. At 640, all three platforms detected 240/264 regions. **Neither edge recovered an exact localized caption from the 96 mixed-size 1080p controls on any platform.** OCR runs independently of detector resolution. More pixels for detection alone did little for end-to-end recall. These scores describe synthetic fixtures. Real application accuracy remains unmeasured.
+
+## Previous large canvas under three CPU competitors at b02d703
 
 Run `python scripts/bench.py --load 3 large` on a noninteractive capture path. Each row measures 30 cold CLI processes, then 100 forced unchanged MCP reads after five warmups, then ten alternating edits. The three additional processes each run a single-threaded factorial loop throughout the measurement. CPU counts differ across machines, so this represents different levels of saturation. The fixture draws 24 labels and reveals a 25th on edit. Timed CLI checks require live capture, the detector and several anchors. Separate live tests require the exact label set, stable IDs and successful delta replay.
 

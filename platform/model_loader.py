@@ -1,4 +1,4 @@
-"""Start the detector without having to import PIL and Tesseract first."""
+"""Load each verified model independently of the other inference backend."""
 import hashlib
 import os
 from pathlib import Path
@@ -14,6 +14,12 @@ def verified(name, digest):
         if hashlib.file_digest(file, 'sha256').hexdigest() != digest:
             raise RuntimeError('MODEL_DIGEST_MISMATCH')
     return path
+
+
+def ocr():
+    import tesserocr as tess
+    verified('eng.traineddata', ENG)
+    return tess.PyTessBaseAPI(path=str(MODELS), lang='eng', psm=tess.PSM.SPARSE_TEXT)
 
 
 def detector():

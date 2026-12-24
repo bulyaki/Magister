@@ -15,9 +15,16 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 clock = time.perf_counter
 
 
-def load_engine():
-    import vision
-    return vision.Engine()
+def foreground_inference():
+    # Darwin creates Python pool threads at default QoS even for a foreground
+    # CLI request. Only the disposable snapshot worker needs user-initiated QoS.
+    import ctypes
+    ctypes.CDLL(None).pthread_set_qos_class_self_np(0x19, 0)  # QOS_CLASS_USER_INITIATED
+
+
+def load_ocr():
+    from model_loader import ocr
+    return ocr()
 
 
 def load_detector():
@@ -142,10 +149,9 @@ class Session:
                 # Only model initialization runs concurrently. Neither task
                 # receives pixels, native handles or access to the other model.
                 from concurrent.futures import ThreadPoolExecutor
-                pool = ThreadPoolExecutor(max_workers=2)
-                detector = pool.submit(load_detector)
-                self.loading = (pool.submit(load_engine), detector)
-                pool.shutdown(wait=False)
+                foreground = sys.platform == 'darwin' and request.get('oneShot')
+                pool = ThreadPoolExecutor(max_workers=2, initializer=foreground_inference if foreground else None)
+                self.loading = (pool.submit(load_ocr), pool.submit(load_detector), pool)
             if not self.target:
                 self.target = platform_api().Target(info)
                 self.info = info
@@ -205,11 +211,7 @@ class Session:
         if image is not None:
             import vision
             if not self.engine:
-                if self.loading:
-                    self.engine = self.loading[0].result()
-                    self.engine.pending = self.loading[1]
-                else:
-                    self.engine = load_engine()
+                self.engine = vision.Engine(self.loading)
                 self.loading = None
             retain = not request.get('oneShot')
             nodes, metrics = self.engine.inspect(image, adaptive=fixture,
@@ -221,7 +223,8 @@ class Session:
             known = list(walk(dest['children']))
             previous = self.visual if transform == getattr(self, 'transform', None) else {}
             self.visual = {}
-            labels = collections.Counter(n.get('name') for n in walk(nodes))
+            if retain:
+                labels = collections.Counter(n.get('name') for n in walk(nodes))
             # A detected container may have no label of its own. Stable,
             # unique descendant labels can disambiguate a jittering box.
             def evidence(n):

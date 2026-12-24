@@ -154,15 +154,51 @@ def popup():
             c.stop()
 
 
-def portal_stop():
+def portal_stop(fractional=False):
     """Wait for external revocation and probe the cache before any fresh read."""
-    with fixture('complex'):
+    with fixture('complex') as base:
         c = Client()
         try:
             status = c.call('open', app='StudioDemo')
             sid = status['session']
             assert status['transform']['capture'] == 'portal'
-            assert locate(c.call('snapshot', session=sid), 'Export')
+            before = c.call('snapshot', session=sid)
+            assert locate(before, 'Export')
+            if fractional:
+                desktop = os.environ['XDG_CURRENT_DESKTOP']
+                if desktop == 'GNOME':
+                    from gi.repository import Gio
+                    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                    name = 'org.gnome.Mutter.DisplayConfig'
+                    state = bus.call_sync(name, '/org/gnome/Mutter/DisplayConfig', name,
+                                          'GetCurrentState', None, None, 0, 2000, None).unpack()
+                    scales = {output[2] for output in state[2]}
+                else:
+                    assert desktop == 'KDE'
+                    state = json.loads(subprocess.check_output(['kscreen-doctor', '-j'], timeout=5))
+                    scales = {output['scale'] for output in state['outputs'] if output['enabled']}
+                output_scale, = scales
+                transform = status['transform']
+                space = before['spaces'][0]
+                size = space['width'], space['height']
+                print(desktop, 'output', output_scale, 'stream', size, transform, flush=True)
+                assert output_scale % 1 and transform['scaleSource'] == 'portal'
+                assert transform['logical'] == [540, 290]
+                assert size == tuple(round(v*transform['scale']) for v in transform['logical'])
+                assert c.call('snapshot', session=sid, refresh=True) == before
+                transition(base)
+                change = c.call('changes', session=sid, **{'from': 1})
+                after = c.call('snapshot', session=sid)
+                assert change['kind'] == 'changes' and replay.apply(before, change['deltas'][0]) == after
+                assert len(locate(after, 'Project JSON')) == 1
+                for label in ('Export', 'Validate'):
+                    old, = locate(before, label)
+                    new, = locate(after, label)
+                    assert old['id'] == new['id']
+                print('Fractional capture and replay passed', flush=True)
+                if desktop == 'GNOME':
+                    c.call('close', session=sid)
+                    return
             print('Sharing active. Stop sharing now.', flush=True)
             def query(tool, **kw):
                 return c.request('tools/call', dict(name='magister_'+tool, arguments=dict(session=sid, **kw)))
@@ -182,27 +218,28 @@ def portal_stop():
 
 
 def portal_bounds():
-    """Padded RGB stream with a decorated 37 by 21 client on two scales."""
+    """Decorated, row-padded window at integer and fractional stream scales."""
     sys.path.insert(0, 'platform')
     from wayland import window_box
-    for scale in (1, 2):
+    for cell in (4, 5, 6, 7, 8):
         token = os.urandom(48)
         stride = 100*3+4
         buf = bytearray(65*stride)
         for i in range(16):
-            x = 7 + (i if i < 8 else 37-16+i)*scale
-            y = 11 if i < 8 else 11+20*scale
-            for row in range(scale):
-                pos = (y+row)*stride+x*3
-                buf[pos:pos+3*scale] = token[3*i:3*i+3]*scale
+            x = 7 + (i if i < 8 else 10-16+i)*cell
+            y = 11 if i < 8 else 11+4*cell
+            inset = cell % 2
+            for row in range(inset, cell-inset):
+                pos = (y+row)*stride+(x+inset)*3
+                buf[pos:pos+3*(cell-2*inset)] = token[3*i:3*i+3]*(cell-2*inset)
 
         def read(key):
-            return window_box(buf, (100, 65), stride, (37*scale, 21*scale), key, scale)
+            return window_box(buf, (100, 65), stride, (80, 40), key, 2)
 
-        assert read(token.hex()) == (7, 11, 7+37*scale, 11+21*scale)
+        assert read(token.hex()) == (7, 11, 7+10*cell, 11+5*cell)
         for key in (' '*96, os.urandom(48).hex(), token.hex()):
             if key == token.hex():
-                buf[pos] ^= 1  # Damage the opposite boundary.
+                buf[(y+cell//2)*stride+(x+cell//2)*3] ^= 1  # Opposite marker.
             try:
                 read(key)
             except RuntimeError as error:
@@ -324,5 +361,6 @@ def mixed():
 if __name__ == '__main__':
     for check in sys.argv[1:]:
         {'branch': branch, 'application': application, 'mixed': mixed, 'portal_bounds': portal_bounds, 'portal_stop': portal_stop,
+         'portal_fractional': lambda: portal_stop(True),
          'geometry': geometry, 'displays': displays, 'display_canvas': lambda: displays('complex'),
          'popup': popup, 'extra': lambda: application(True)}[check]()

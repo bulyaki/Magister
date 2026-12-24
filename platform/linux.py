@@ -222,7 +222,13 @@ class Target:
             image = self.stream.capture(expected, self.border, self.scale)
             if self.isolated and scope != sway_window(self.pid, isolated=True):
                 raise RuntimeError('STALE_FRAME')
-            return image, dict(self.transform, capture='portal')
+            transform = dict(self.transform, capture='portal')
+            if not self.isolated:
+                # The markers attest the client extent in stream pixels, even
+                # when GDK rounded a fractional compositor scale up to 2.
+                transform.update(scale=round(4*image.width/self.logical[0])/4,
+                                 scaleSource='portal', logical=list(self.logical))
+            return image, transform
         except Exception as e:
             if self.stream:
                 self.stream.close()

@@ -28,22 +28,60 @@ def window_box(pixels, size, stride, expected, border, scale):
         if size != expected:
             raise RuntimeError('PORTAL_GEOMETRY_MISMATCH')
         return (0, 0, w, h)
-    factor = int(scale)
-    if (factor != scale or not 1 <= factor <= 8 or not isinstance(border, str)
+    if (not 1 <= scale <= 8 or not isinstance(border, str)
             or len(border) != 96 or any(c not in '0123456789abcdef' for c in border)):
         raise RuntimeError('PORTAL_SCOPE_MISMATCH')
     colors = bytes.fromhex(border)
-    strip = b''.join(colors[i:i+3]*factor for i in range(0, 48, 3))
-    left, right = strip[:24*factor], strip[24*factor:]
-    pos = pixels.find(left)
-    y, offset = divmod(pos, stride)
-    x = offset//3
-    if pos < 0 or offset%3 or w < 8*factor or h < factor or x+w > size[0] or y+h > size[1]:
+    # GDK exposes integer backing scale. A portal may instead resample to
+    # output pixels. A four-unit cell has an integral extent at quarter steps.
+    logical = round(w/scale), round(h/scale)
+    if logical[0] < 32 or logical[1] < 8:
         raise RuntimeError('PORTAL_SCOPE_MISMATCH')
-    end = (y+h-1)*stride + (x+w)*3
-    if pixels[end-len(right):end] != right:
-        raise RuntimeError('PORTAL_SCOPE_MISMATCH')
-    return x, y, x+w, y+h
+    # Locate the first intact run, allowing one filtered pixel at each edge.
+    # Bound the scan even on uniform or adversarial content.
+    first = colors[:3]*2
+    pos = -1
+    for _ in range(128):
+        pos = pixels.find(first, pos+1)
+        if pos < 0:
+            break
+        row, offset = divmod(pos, stride)
+        if offset % 3:
+            continue
+        for cell in range(4, 33):
+            width, height = (round(v*cell/4) for v in logical)
+            if width > size[0] or height > size[1]:
+                break
+            for x in (offset//3, offset//3-1):
+                for y in (row, row-1):
+                    if x < 0 or y < 0 or x+width > size[0] or y+height > size[1]:
+                        continue
+                    if _markers_match(pixels, stride, colors, cell, x, y, width, height):
+                        return x, y, x+width, y+height
+    raise RuntimeError('PORTAL_SCOPE_MISMATCH')
+
+
+def _markers_match(pixels, stride, colors, cell, x, y, width, height):
+    # Do not slide a damaged strip out of the tested interior or crop away
+    # any intact corner pixels when the outer edge was resampled.
+    left = (y+cell//2)*stride+x*3
+    top = y*stride+(x+cell//2)*3
+    right = (y+height-cell//2)*stride+(x+width)*3
+    bottom = (y+height)*stride+(x+width-cell//2)*3
+    if ((x and pixels[left-3:left] == colors[:3]) or
+            (y and pixels[top-stride:top-stride+3] == colors[:3]) or
+            pixels[right:right+3] == colors[-3:] or
+            pixels[bottom:bottom+3] == colors[-3:]):
+        return False
+    for i in range(16):
+        left = x + (cell*i if i < 8 else width-cell*(16-i))
+        top = y if i < 8 else y+height-cell
+        run = colors[3*i:3*i+3]*(cell-2)
+        for row in range(top+1, top+cell-1):
+            pos = row*stride+(left+1)*3
+            if pixels[pos:pos+len(run)] != run:
+                return False
+    return True
 
 
 class Stream:
@@ -55,7 +93,7 @@ class Stream:
         self.session = self.pipeline = None
         self.closed = False
         self.subscription = None
-        self.owner_watch = None
+        self.owner_watches = []
         self.fd = None
         # Ordinary desktops can only grant one user-selected window. The
         # private integration compositor has just the test window on output 1.
@@ -63,9 +101,18 @@ class Stream:
         if not available() & kind:
             raise RuntimeError('PORTAL_SOURCE_UNSUPPORTED')
         try:
-            self.owner_watch = self.subscribe(
-                'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
-                '/org/freedesktop/DBus', BUS, Gio.DBusSignalFlags.NONE, self.owner_changed)
+            # The public portal can survive a crashed desktop backend without
+            # closing its session. Retire cached reads on either owner loss.
+            names = [BUS]
+            if isolated:
+                names.append("org.freedesktop.impl.portal.desktop.wlr")
+            for desktop in os.getenv('XDG_CURRENT_DESKTOP', '').lower().split(':'):
+                if desktop in ('gnome', 'kde'):
+                    names.append('org.freedesktop.impl.portal.desktop.'+desktop)
+            for name in names:
+                self.owner_watches.append(self.subscribe(
+                    'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                    '/org/freedesktop/DBus', name, Gio.DBusSignalFlags.NONE, self.owner_changed))
             token = 's'+secrets.token_hex(12)
             response = self.request('CreateSession', (), dict(session_handle_token=V('s', token)))
             self.session = response['session_handle']
@@ -191,7 +238,7 @@ class Stream:
         self.check_open()
         box = window_box(pixels, size, stride, expected, border, scale)
         frame = Image.frombytes('RGB', size, pixels, 'raw', 'RGB', stride)
-        return frame if size == expected else frame.crop(box)
+        return frame if box == (0, 0, *size) else frame.crop(box)
 
     def disconnect(self):
         if self.pipeline:
@@ -207,9 +254,9 @@ class Stream:
         if self.subscription:
             self.bus.signal_unsubscribe(self.subscription)
             self.subscription = None
-        if self.owner_watch:
-            self.bus.signal_unsubscribe(self.owner_watch)
-            self.owner_watch = None
+        for watch in self.owner_watches:
+            self.bus.signal_unsubscribe(watch)
+        self.owner_watches.clear()
         if self.session:
             try:
                 self.bus.call_sync(BUS, self.session, 'org.freedesktop.portal.Session', 'Close',

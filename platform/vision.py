@@ -4,12 +4,13 @@ import hashlib
 import time
 from pathlib import Path
 import tesserocr as tess
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image
 
-from model_loader import ENG, MODELS, detector, verified
+from model_loader import MODELS, detector, ocr
 
 
 def load(path):
+    from PIL import ImageOps
     if not Path(path).is_file() or Path(path).stat().st_size > 64000000:
         raise RuntimeError('IMAGE_FILE_LIMIT')
     with Image.open(path, formats=['PNG', 'JPEG']) as f:
@@ -89,6 +90,7 @@ def flat_panels(image, rows):
         a, b, c, d = row['box']
         text = (max(a-2, x), max(b-2, y), min(a+c+2, x+w), min(b+d+2, y+h))
         background.paste(image.crop(text), text)
+    from PIL import ImageChops
     if any(hi > 4 for _, hi in ImageChops.difference(image, background).getextrema()):
         return None
     for row, box in zip(rows, panels):
@@ -125,11 +127,14 @@ def bar_graph(image, row):
 
 
 class Engine:
-    def __init__(self):
-        verified('eng.traineddata', ENG)
-        self.ocr = tess.PyTessBaseAPI(path=str(MODELS), lang='eng', psm=tess.PSM.SPARSE_TEXT)
-        self.session = None
-        self.method = self.pending = None
+    def __init__(self, loading=None):
+        if loading:
+            self.pending_ocr, self.pending, self.pool = loading
+            self.ocr = None
+        else:
+            self.pending_ocr = self.pending = self.pool = None
+            self.ocr = ocr()
+        self.session = self.method = None
         self.last_frame = None
 
     def detect(self, image, adaptive=False):
@@ -214,12 +219,7 @@ class Engine:
 
     def infer(self, image, adaptive, scale):
         start = time.perf_counter()
-        # Work in logical pixels for high-density screens. Keep the detector
-        # input and all reported rectangles in the original pixel space.
-        raster = image
-        if adaptive and 1 < scale <= 4:
-            raster = image.resize(tuple(max(1, round(v/scale)) for v in image.size),
-                                  Image.Resampling.BILINEAR)
+
         def timed_detect():
             began = time.perf_counter()
             boxes = self.detect(image, adaptive)
@@ -229,10 +229,21 @@ class Engine:
         if adaptive and image.resize((48, 32), Image.Resampling.NEAREST).getcolors(8) is None:
             # This is a scheduling hint only. Flat segmentation must still
             # account for every pixel, independent of this sample.
-            from concurrent.futures import ThreadPoolExecutor
-            pool = ThreadPoolExecutor(max_workers=1)
-            future = pool.submit(timed_detect)
-            pool.shutdown(wait=False)
+            # Reuse the loader pool. Whichever model finishes first frees a
+            # thread, so a ready detector never waits for OCR initialization.
+            if self.pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+                self.pool = ThreadPoolExecutor(max_workers=1)
+            future = self.pool.submit(timed_detect)
+        # Work in logical pixels for high-density screens. Keep the detector
+        # input and all reported rectangles in the original pixel space.
+        raster = image
+        if adaptive and 1 < scale <= 4:
+            raster = image.resize(tuple(max(1, round(v/scale)) for v in image.size),
+                                  Image.Resampling.BILINEAR)
+        if self.pending_ocr is not None:
+            self.ocr = self.pending_ocr.result()
+            self.pending_ocr = None
         rows = self.text(raster)
         if not rows:
             rows = self.text(raster.convert('L').point(lambda v: v if v < 190 else 255))

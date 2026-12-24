@@ -317,7 +317,7 @@ else:
                 for i in range(16):
                     color = border[3*i:3*i+3]
                     ctx.set_source_rgb(*[v/255 for v in color])
-                    ctx.rectangle(i if i < 8 else width-16+i, 0 if i < 8 else height-1, 1, 1)
+                    ctx.rectangle(4*i if i < 8 else width-4*(16-i), 0 if i < 8 else height-4, 4, 4)
                     ctx.fill()
         area.connect('draw', paint)
         panel.put(area, 0, 0)

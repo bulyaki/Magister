@@ -56,12 +56,13 @@ pids+=("$!")
 dbus-update-activation-environment XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_SESSION_TYPE WAYLAND_DISPLAY
 "${MAGISTER_WLR_PORTAL:-/usr/libexec/xdg-desktop-portal-wlr}" -l INFO -c "$XDG_CONFIG_HOME/xdg-desktop-portal-wlr/config" >"$runtime/wlr.log" 2>&1 &
 pids+=("$!")
+backend=$!
 /usr/libexec/xdg-desktop-portal >"$runtime/portal.log" 2>&1 &
 pids+=("$!")
 portal=$!
 export MAGISTER_WAYLAND_CAPTURE=isolated-sway
 gdbus wait --session --timeout 8 org.freedesktop.portal.Desktop
-if [[ ${1:-} == --stop-portal ]]; then
+if [[ ${1:-} == --stop-portal || ${1:-} == --stop-backend ]]; then
     # Terminate only our own child after the first successful cached read.
     python3 -u scripts/verify_live.py portal_stop >"$runtime/probe" &
     probe=$!
@@ -72,7 +73,12 @@ if [[ ${1:-} == --stop-portal ]]; then
         sleep .1
     done
     grep -q 'Sharing active' "$runtime/probe"
-    kill "$portal"
+    if [[ $1 == --stop-backend ]]; then
+        kill "$backend"
+        kill -0 "$portal"
+    else
+        kill "$portal"
+    fi
     wait "$probe"
     cat "$runtime/probe"
 else
