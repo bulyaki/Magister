@@ -21,12 +21,15 @@ def fixture(mode):
         os.environ['MAGISTER_FIXTURE'] = folder
         p = subprocess.Popen([sys.executable, 'demo/studio.py', mode])
         try:
-            for _ in range(150):
-                if (base/'surface.json').is_file():
-                    break
-                assert p.poll() is None
+            # The first GTK app on a fresh runner can block on activation of
+            # the accessibility bus. This wait precedes all inspection timers.
+            deadline = time.monotonic()+20
+            while not (base/'surface.json').is_file():
+                if p.poll() is not None:
+                    raise RuntimeError(f'StudioDemo {mode} exited during startup ({p.returncode})')
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'StudioDemo {mode} did not publish its window within 20 s')
                 time.sleep(.04)
-            assert (base/'surface.json').exists()
             time.sleep(.25)
             yield base
         finally:
