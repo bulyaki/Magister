@@ -70,7 +70,7 @@ def sway_window(pid, isolated=False, sizes=()):
         return None
 
 
-def x11_client(pid, handle):
+def x11_client(pid, handle, *, capture=False):
     # A known XID needs no keymap or enumeration of unrelated extensions.
     # Use raw resource IDs on this short-lived protocol connection.
     from Xlib import Xatom
@@ -81,13 +81,22 @@ def x11_client(pid, handle):
 
     d = Connection()
     try:
-        atom = request.InternAtom(display=d, name='_NET_WM_PID', only_if_exists=True).atom
+        # Pipeline independent metadata requests. No redirect, pixmap or
+        # pixels until the owner and extension replies have been checked.
+        atom_request = request.InternAtom(display=d, name='_NET_WM_PID', only_if_exists=True, defer=True)
+        if capture:
+            metadata = request.QueryExtension(display=d, name='Composite', defer=True)
+        else:
+            metadata = request.GetGeometry(display=d, drawable=handle, defer=True)
+        atom_request.reply()
+        atom = atom_request.atom
         if atom:
             prop = request.GetProperty(display=d, window=handle, property=atom, type=Xatom.CARDINAL,
                                        delete=False, long_offset=0, long_length=1)
             if (prop.property_type == Xatom.CARDINAL and not prop.bytes_after and prop.value
                     and prop.value[0] == 32 and list(prop.value[1]) == [pid]):
-                return d
+                metadata.reply()
+                return d, metadata
         raise RuntimeError('CAPTURE_DENIED')
     except Exception:
         d.close()
@@ -99,9 +108,8 @@ def x11_capture(pid, handle):
     from Xlib.protocol import request
     from Xlib.ext import composite
     from PIL import Image
-    d = x11_client(pid, handle)
+    d, ext = x11_client(pid, handle, capture=True)
     try:
-        ext = request.QueryExtension(display=d, name='Composite')
         if not ext.present:
             raise RuntimeError('CAPTURE_DENIED')
         args = dict(display=d, opcode=ext.major_opcode)
@@ -133,9 +141,8 @@ def x11_scale(pid, handle, logical):
         return None
     try:
         if handle:
-            d = x11_client(pid, handle)
+            d, g = x11_client(pid, handle)
             try:
-                g = request.GetGeometry(display=d, drawable=handle)
                 scale = g.width/logical[0]
                 if .25 <= scale <= 8 and abs(g.height-scale*logical[1]) <= 1:
                     return dict(origin=None, scale=scale, scaleSource='x11')

@@ -4,6 +4,25 @@
 
 ## Linux cold inspection under contention
 
+Debian 13 ARM64, four vCPUs, 5 GiB RAM, X11 under Xvfb. Each `python scripts/bench.py --load 3 large` batch kept three independent CPU competitors alive. The 1200 × 720 client, full-resolution OCR, 512-pixel live detector, 7,862-byte CLI result and 17,265-byte MCP response stayed the same. Each row covers 30 new CLI processes, 100 forced unchanged refreshes after five warmups and 10 edits after settling.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 346.13 / 535.19 / 615.53 | 3 | 17.01 / 26.77 | 221.18 / 386.22 |
+| 2 | 370.77 / 536.97 / 560.13 | 3 | 15.00 / 19.86 | 210.63 / 257.59 |
+| 3 | 367.57 / 586.64 / 842.80 | 5 | 21.80 / 32.54 | 246.41 / 2,947.89 |
+| 4 | 342.02 / 452.06 / 477.34 | 0 | 13.93 / 20.49 | 175.93 / 262.34 |
+| 5 | 312.75 / 432.84 / 441.37 | 0 | 11.72 / 13.53 | 143.99 / 178.63 |
+| 6 | 295.93 / 372.85 / 452.21 | 0 | 12.08 / 14.92 | 148.16 / 328.82 |
+
+**169/180 cold launches finished below 500 ms.** All 90 in the second series passed with pooled p95 432.84 ms. The same executable missed 11 times in the first series. The longest edit in batch 3 was also a clear outlier. These numbers include every full batch of this executable. The second series added Linux resource accounting outside the timed interval. The adjacent `cold_large_cli.json` contains wall time, aggregate child user and system CPU time, involuntary context switches and major faults per launch. CPU time can exceed elapsed time because work overlaps. Those 90 starts had zero major faults and 75–217 involuntary switches each. The Mac host shared compute and memory with other work. After batch 3 its load average over one minute was 31.51 and swap usage was about 21 GiB. Guest memory pressure was negligible. These observations do not identify the cause of individual stalls.
+
+On `a6a6e54`, two new baseline batches had 7 and 11 misses, p95 565.59 and 764.25 ms, maximum 1,207.79 ms. A separate alternating comparison of 30 starts per version gave old/new p50 365.07/383.65, p95 460.59/471.18 and max 512.63/472.57 ms. One old and zero new launches missed. There is no demonstrated improvement in median latency from this paired check. Shortening the interpreter switch interval and serializing the OCR import did not reliably improve the tail and were discarded.
+
+The Linux single-use canvas worker now defers cyclic garbage collection for its bounded lifetime. X11 overlaps the owner-atom request with geometry or Composite discovery. It still checks the PID before redirecting or acquiring pixels. Wrong-owner scale and capture probes failed closed and the correct owner succeeded immediately afterwards. All eight before/after snapshots matched the preceding binary for native, simple, complex and large scenes, including IDs, issues, spaces, capabilities and coverage. No model service, deadline, priority change or partial result was used.
+
+### Earlier Linux measurements at a6a6e54
+
 Debian 13 ARM64, four virtual CPUs, 5 GiB, X11 under Xvfb. Each of three consecutive `python scripts/bench.py --load 3 large` runs used three competing factorial processes, a 1200 × 720 client, 30 new CLI workers, 100 forced refreshes after five warmups and 10 settled edits. The CLI returned 7,862 bytes and the MCP snapshot 17,265 bytes. The native detector still uses a 512-pixel long edge on this machine. OCR sees the full client. Vision coverage is partial.
 
 | Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
@@ -43,18 +62,34 @@ The table gives precision / recall percentages. Each expected control and predic
 
 | CPU path and font | Edge | Raw regions | Localized OCR | Labelled buttons | Mixed captions / 96 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS ARM64, Arial | 512 | 86.23 / 90.15 | 72.11 / 96.97 | 96.10 / 84.09 | 92 |
-| macOS ARM64, Arial | 640 | 88.89 / 90.91 | 72.42 / 98.48 | 98.33 / 89.39 | 96 |
-| Debian ARM64, DejaVu Sans | 512 | 85.87 / 89.77 | 70.25 / 93.94 | 94.26 / 87.12 | 88 |
-| Debian ARM64, DejaVu Sans | 640 | 89.22 / 90.91 | 70.51 / 95.08 | 95.56 / 89.77 | 91 |
-| Windows x64, Arial | 512 | 86.55 / 90.15 | 69.71 / 92.42 | 92.98 / 80.30 | 92 |
-| Windows x64, Arial | 640 | 88.89 / 90.91 | 70.06 / 93.94 | 95.34 / 85.23 | 96 |
+| macOS ARM64, Arial | 512 | 86.23 / 90.15 | 100 / 96.97 | 100 / 84.09 | 92 |
+| macOS ARM64, Arial | 640 | 88.89 / 90.91 | 100 / 98.48 | 100 / 89.39 | 96 |
+| Debian ARM64, DejaVu Sans | 512 | 85.87 / 89.77 | 96.50 / 93.94 | 96.64 / 87.12 | 88 |
+| Debian ARM64, DejaVu Sans | 640 | 89.22 / 90.91 | 96.54 / 95.08 | 96.73 / 89.77 | 91 |
+| Windows x64, Arial | 512 | 86.55 / 90.15 | 97.21 / 92.42 | 96.80 / 80.30 | 92 |
+| Windows x64, Arial | 640 | 88.89 / 90.91 | 97.25 / 93.94 | 96.98 / 85.23 | 96 |
 
-At `9556b6d` full-page OCR missed every mixed-size caption. On the new build, both polarities improved at each resolution. The eight other scene scores were unchanged on all three platforms. Overall OCR precision remains around 70% due to extra readings, including decoration. These are synthetic scores. Real application accuracy is unmeasured.
+Compared with `a6a6e54`, extra localized OCR predictions at **each** resolution fell from 99 to 0 on Mac, 105 to 9 on Debian and 106 to 7 on Windows. Correct localized captions and correctly labelled buttons were unchanged in all six comparisons. Neither decoration-only scene produced any text. Short readings are checked for continuous flat border strokes extending beyond both ends of the reported box or the geometry and colours of a segmented ring. This filter can miss textured and antialiased icons. These ten synthetic scenes do not estimate accuracy on arbitrary desktops.
 
-The table uses the live-frame processing path. A separate static-image check at 640 recovered 96/96 on macOS and Windows, 91/96 on Debian, with two extra OCR readings per platform. The fallback tries at most 64 detector regions when at least four regions are present and there are fewer than half as many page text lines as regions. It normalizes light and dark flat interiors and reads each likely caption as a single line. A weak merged page line can be replaced when at least two separate readings corroborate the split. Textured, multi-line and icon-only controls remain outside this check.
+The table uses live-frame processing. A separate static-image check at 640 recovered 96/96 on macOS and Windows with no extras, and 91/96 on Debian with one extra. The fallback tries at most 64 detector regions when at least four regions are present and there are fewer than half as many page text lines as regions. It normalizes light and dark flat interiors and reads each likely caption as a single line. A weak merged page line can be replaced when at least two separate readings corroborate the split. Textured, multi-line and icon-only controls remain outside this check.
 
 All runs used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5.5.0. Windows used the Python binding and Tesseract 5.5.4. Mac used Tesseract 5.5.4 and produced identical live scene counts through both bindings.
+
+## Real application accuracy
+
+Run `python scripts/verify_live.py application extra` and `python scripts/browser.py` in an English test session with the native providers configured. The checks declare the denominator before inspection and require unique, non-sensitive names with the expected role, provider and stable ID across both reads. All the scored controls also returned bounds. This measures selected controls only. It does not establish full-tree precision or pixel accuracy of their rectangles.
+
+| Provider | Desktop applications | Multi-process browser |
+| --- | --- | --- |
+| macOS AX | Calculator 15/15, Grapher 2/2 | 66/66 |
+| Windows UIA | Character Map 3/3, IExpress 2/2 | 66/66 |
+| Linux AT-SPI | Mousepad 6/6, Zenity 3/3 | 66/66 |
+
+The controlled browser page contains 64 channel buttons, a persistent selection and a renamed button. The hidden control stayed absent. The two hardware-rendered `--gpu` checks on Mac and Windows also matched 66/66. Coverage issues elsewhere included missing bounds and excluded foreign subtrees. Mousepad exposes top-level submenu owners as menus, which corrected an initial role mismatch in the test.
+
+On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bus. It needs Mousepad, Zenity, D-Bus, Xvfb, xauth and the X11 vision environment. It captures only a named XComposite pixmap for each disposable child after checking the window PID. It passes private temporary images to `inspect-image` and removes them on exit. Production live pixel grants are unchanged.
+
+**26/28 exact single-line matches, zero duplicate expected labels.** At both 1× and 2×, Mousepad matched 8/8 document lines. Zenity matched 2/3 labels at its default width and 3/3 with `--width=480`. In both narrow dialogs the heading appeared as separate aligned “Check” and “preview” lines. The scorer records the wrap and still counts it as an exact-match miss. Unlabelled chrome is excluded. A diagnostic run also read a dialog icon as “@” and split the title. Full-window precision and multiline grouping remain open.
 
 ## Previous large canvas under three CPU competitors at b02d703
 

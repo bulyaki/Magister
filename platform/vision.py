@@ -98,6 +98,66 @@ def flat_panels(image, rows):
     return rows
 
 
+def decoration(image, row):
+    """Reject short readings on continuous panel edges or segmented chart rings."""
+    x, y, w, h = row['box']
+    if len(row['name'].replace(' ', '')) > 2:
+        return False
+    if not 8 <= h <= 256 or w > 2*h:
+        return False
+    colors = image.crop((x, y, x+w, y+h)).getcolors(3)
+    if not colors:
+        return False
+    if len(colors) <= 2:
+        # A narrow letter can itself be a straight line. Require the strokes
+        # to continue past both ends of the OCR box, as at a rounded corner.
+        if not (0 < x and x+w < image.width and 0 < y and y+h < image.height):
+            return False
+        pixels = image.load()
+        ink = pixels[x, y]
+        if (w == 1 or (w > 2 and (2*h, ink) in colors)) and all(
+                pixels[u, v] == ink for u in (x, x+w-1) for v in range(y, y+h)):
+            return all(any(pixels[u+d, v] == ink for d in (-1, 0, 1))
+                       for u in (x, x+w-1) for v in (y-1, y+h))
+        return False
+
+    # A segmented ring can be read as one glyph or several partial arcs.
+    # Reconstruct its extent from both flat ink colours and require a clear
+    # centre with ink around the circumference.
+    if h < 32 or w < h//2:
+        return False
+    from math import cos, sin, tau
+    first, second, background = [c for _, c in sorted(colors)]
+    difference = [a-b for a, b in zip(first, second)]
+    if max(difference) - min(difference) < 24:  # shades of a monochrome glyph
+        return False
+    margin = max(w, h)
+    context = image.crop((max(0, x-margin), max(0, y-margin),
+                          min(image.width, x+w+margin), min(image.height, y+h+margin)))
+    palette = Image.new('RGB', (3, 1))
+    palette.putdata([first, second, background])
+    a, b, bg = palette.convert('L').tobytes()
+    if len({a, b, bg}) != 3:
+        return False
+    mask = context.convert('L').point([255 if i in (a, b) else 0 for i in range(256)])
+    bounds = mask.getbbox()
+    if not bounds:
+        return False
+    left, top, right, bottom = bounds
+    rx, ry = (right-left-1)/2, (bottom-top-1)/2
+    if not .9*ry <= rx <= 1.1*ry or rx < 15:
+        return False
+    cx, cy = left+rx, top+ry
+
+    def samples(radius):
+        return [context.getpixel((round(cx+rx*radius*cos(i*tau/16)),
+                                  round(cy+ry*radius*sin(i*tau/16)))) for i in range(16)]
+
+    outer = samples(.9)
+    a, b = outer.count(first), outer.count(second)
+    return min(a, b) >= 2 and a+b >= 14 and samples(.5).count(background) == 16
+
+
 def bar_graph(image, row):
     # Sparse OCR sometimes groups solid bars into a word. Only discard a
     # weak line if its non-background columns are filled from one baseline
@@ -345,6 +405,7 @@ class Engine:
             # Sparse OCR can misread bars and icon strokes as short words.
             # Avoid promoting low-confidence lines to live controls.
             rows = [row for row in rows if row['confidence'] >= .5 and not bar_graph(raster, row)]
+        rows = [row for row in rows if not decoration(raster, row)]
         if raster is not image:
             for row in rows:
                 x, y, w, h = row['box']

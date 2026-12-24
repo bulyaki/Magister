@@ -32,11 +32,27 @@ def record(name, values, size=None):
 
 def trials(name, count, func):
     times = []
+    samples = []
+    if sys.platform == 'linux':
+        import resource
     for _ in range(count):
+        if sys.platform == 'linux':
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
         start = now()
         size = func()
         times.append((now()-start)/1e6)
+        if sys.platform == 'linux':
+            # Only the CLI and the worker it reaps exit here. The fixture
+            # and CPU competitors stay alive until after this batch.
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            samples.append(dict(wallMs=times[-1],
+                                userMs=round(1000*(after.ru_utime-before.ru_utime), 5),
+                                systemMs=round(1000*(after.ru_stime-before.ru_stime), 5),
+                                involuntarySwitches=after.ru_nivcsw-before.ru_nivcsw,
+                                majorFaults=after.ru_majflt-before.ru_majflt))
     record(name, times, size)
+    if samples:
+        (out/(name+'.json')).write_text(json.dumps(samples, indent=2)+'\n')
 
 
 def mcp():

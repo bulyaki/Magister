@@ -146,6 +146,12 @@ class Session:
             else:
                 raise RuntimeError('TARGET_NOT_GRANTED')
             if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
+                if sys.platform == 'linux' and request.get('oneShot'):
+                    # The CLI discards this process after one bounded tree.
+                    # Avoid cyclic scans of the concurrently growing module
+                    # dictionaries during imports. Reference counting stays on.
+                    import gc
+                    gc.disable()
                 # Only model initialization runs concurrently. Neither task
                 # receives pixels, native handles or access to the other model.
                 from concurrent.futures import ThreadPoolExecutor

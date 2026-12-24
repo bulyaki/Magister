@@ -4,6 +4,16 @@
 
 ## Current milestone
 
+**Linux cold inspection still has outliers under contention.** The last three batches completed 90/90 launches below 500 ms, with pooled p95 432.84 ms and maximum 477.34 ms. The preceding three batches on the same executable missed 11 times. Across all six, 169/180 passed and the maximum was 842.80 ms. A separate alternating comparison had one miss on the previous build and none on this build, with a slower median on this build. The [full measurements](docs/Benchmarks.md#linux-cold-inspection-under-contention) include both series and the long edit. Linux now overlaps independent X11 metadata requests and skips cyclic scans in disposable canvas workers. `scripts/bench.py` saves individual Linux wall, CPU, context-switch and page-fault measurements outside the timed operation.
+
+**OCR false positives fell without losing correct matches** on the ten measured scenes. At both detector sizes, extra localized readings fell from 99 to 0 on macOS, 105 to 9 on Linux and 106 to 7 on Windows. The filter checks the pixels around short readings for uninterrupted borders and two-colour rings. See [accuracy results](docs/Benchmarks.md#independent-detector-and-ocr-checks) for recall and labelled-button results.
+
+**Real application checks** matched 31/31 declared controls across six desktop applications and 66/66 buttons per browser platform, including a rename and stable IDs. One Linux Chromium launch failed during provider open with `PROVIDER_STOPPED_OR_TIMEOUT`. Three reruns passed, two with fault tracing. No cause was established. Linux OCR matched 26/28 seeded labels in [isolated Mousepad and Zenity windows](docs/Benchmarks.md#real-application-accuracy) at 1× and 2×. The same wrapped heading was emitted as two separate lines at both scales. Other window chrome remains unscored.
+
+Incremental Rust 1.94 release builds and all five contract tests per host passed on Debian ARM64, macOS ARM64 and Windows x64. Large and complex live fixtures, offline images and MCP grant/close checks passed on all three. X11 denied scale and capture for the wrong owner and succeeded for the right one. The three-platform browser tests used ordinary Chromium plus Metal and D3D11 where available. This milestone did not repeat human Wayland grants or add a physical Linux GPU.
+
+### Previous milestone at a6a6e54
+
 **Linux X11 met the cold p95 goal in three consecutive runs.** With three CPU competitors on four vCPUs, 89/90 cold starts completed below 500 ms. Batch p95 was 387.73, 490.33 and 441.49 ms. The slowest start took 624.99 ms. [Measurements and method](docs/Benchmarks.md#linux-cold-inspection-under-contention) include the missed development runs. The new one-shot canvas path avoids GI and event setup by calling libatspi directly. It keeps the same native traversal and checks for sensitive content. MCP and Wayland retain GI.
 
 Mixed 1080p captions improved from 0/96 to 91/96 on Linux and 96/96 on Mac and Windows at 640 pixels. The four-vCPU Linux live configuration uses 512 pixels and recovered 88/96. [Accuracy results](docs/Benchmarks.md#independent-detector-and-ocr-checks) separate localized OCR from labelled buttons and static images. All eight other scene scores were unchanged. Overall OCR still produces false positives.
@@ -155,7 +165,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 ## Next implementation steps
 
 1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Reduce cold tail latency under CPU contention and measure first installation and concurrent clients. Reduce extra OCR readings and measure real application accuracy, including textured and multiline controls. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+2. Correlate slow Linux launches with host scheduling and memory pressure, investigate the intermittent Chromium provider exit, and measure first installation and concurrent clients. Preserve line boundaries while grouping wrapped labels. Score textured controls, icons and whole application windows against independent annotations. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

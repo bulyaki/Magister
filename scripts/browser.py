@@ -7,6 +7,7 @@ import tempfile
 import time
 from client import Client
 from exercise import locate, replay
+from verify_live import check_controls
 
 gpu = '--gpu' in sys.argv
 
@@ -77,14 +78,7 @@ def inspect(browser, base):
                 linux_gpu(device)
             else:
                 assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
-        def button(tree, name):
-            matches = [n for n in locate(tree, name) if n['role'] == 'button']
-            assert len(matches) == 1, (name, len(matches))
-            node, = matches
-            assert source in node['sources'] and node.get('box')
-            return node
-        anchor = button(before, 'Keep selection')
-        old = button(before, 'Prepare package')
+        assert not locate(before, 'Package ready') and not locate(before, 'Hidden control')
         (base/'ready.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
         for _ in range(16):
             time.sleep(.25)
@@ -92,10 +86,13 @@ def inspect(browser, base):
             after = c.call('snapshot', session=sid)
             if locate(after, 'Package ready'):
                 break
-        updated = button(after, 'Package ready')
-        assert not locate(after, 'Prepare package')
-        assert button(after, 'Keep selection')['id'] == anchor['id']
-        assert updated['id'] == old['id']
+        labels = ['Keep selection', 'Prepare package']+[f'Channel {i}' for i in range(1, 65)]
+        first, last = check_controls('Chromium WebGL' if gpu else 'Chromium', source, before, after,
+                                     dict.fromkeys(labels, 'button'), {'Prepare package': 'Package ready'})
+        for controls in (first, last):
+            assert controls['Keep selection'].get('box') and controls['Prepare package'].get('box')
+        updated = last['Prepare package']
+        assert not locate(after, 'Prepare package') and not locate(after, 'Hidden control')
         assert c.call('snapshot', session=sid, subtree=updated['id'])['root'] == updated
         if delta['kind'] == 'changes':
             result = before
@@ -120,6 +117,7 @@ def run():
         page.write_text("""<!doctype html><title>Magister fixture</title>
         <style>button{width:155px;height:38px;margin:3px}</style>
         <button>Keep selection</button><button id="target">Prepare package</button>
+        <button hidden>Hidden control</button>
         <section></section><script>
         for(let i=1;i<=64;i++){
           const b=document.createElement('button');

@@ -51,6 +51,57 @@ def branch():
             c.stop()
 
 
+def check_controls(app, source, before, after, expected, renamed=None):
+    """Score known controls only. A matching text child is not a duplicate button."""
+    renamed = renamed or {}
+
+    def measure(tree, changes):
+        nodes, _ = replay.index(tree)
+        by_name = {}
+        for n in nodes.values():
+            if not n['sensitive'] and n.get('name'):
+                by_name.setdefault(n['name'], []).append(n)
+        matched = {}
+        failures = dict(missing=[], wrongRole=[], duplicate=[], wrongSource=[])
+        for key, role in expected.items():
+            name = changes.get(key, key)
+            named = by_name.get(name, [])
+            hits = [n for n in named if n['role'] == role]
+            if not named:
+                failures['missing'].append(name)
+            elif not hits:
+                failures['wrongRole'].append(name)
+            elif len(hits) > 1:
+                failures['duplicate'].append(name)
+            elif source not in hits[0]['sources']:
+                failures['wrongSource'].append(name)
+            else:
+                matched[key] = hits[0]
+        return matched, dict(matched=len(matched), bounded=sum(bool(n.get('box')) for n in matched.values()),
+                             **failures)
+
+    first, baseline = measure(before, {})
+    last, observed = measure(after, renamed)
+    stable = sum(first[k]['id'] == last[k]['id'] for k in first.keys() & last.keys())
+    print('Native controls', json.dumps(dict(app=app, source=source, expected=len(expected),
+          before=baseline, after=observed, stable=stable), separators=(',', ':')), flush=True)
+    assert stable == len(expected), 'Missing, ambiguous, misclassified or unstable native controls'
+    return first, last
+
+
+# These are declared subsets of the English interfaces. Do not derive a
+# denominator from whatever the tested provider happens to enumerate.
+APP_CONTROLS = {
+    'Calculator': dict.fromkeys(list('0123456789')+['Add', 'Subtract', 'Multiply', 'Divide', 'Equals'], 'button'),
+    'Utilities/Grapher': dict.fromkeys(['Cancel', 'Choose'], 'button'),
+    'charmap.exe': {'Select': 'button', 'Copy': 'button', 'Advanced view': 'checkBox'},
+    'iexpress.exe': dict.fromkeys(['Next >', 'Cancel'], 'button'),
+    # GTK exposes top-level entries that own submenus as AT-SPI menus.
+    'mousepad': dict.fromkeys(['File', 'Edit', 'Search', 'View', 'Document', 'Help'], 'menu'),
+    'zenity': {'Keep preview': 'button', 'Discard preview': 'button', 'Check preview': 'text'},
+}
+
+
 @contextmanager
 def disposable(extra=False):
     if sys.platform == 'darwin':
@@ -69,10 +120,12 @@ def disposable(extra=False):
     else:
         program, source = {
             'win32': ([str(Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32'/('iexpress.exe' if extra else 'charmap.exe'))], 'uia'),
-            'linux': (['zenity', '--question', '--text=Check preview', '--title=Compatibility']
+            'linux': (['zenity', '--question', '--text=Check preview', '--title=Compatibility',
+                       '--ok-label=Keep preview', '--cancel-label=Discard preview']
                       if extra else ['mousepad', '--disable-server'], 'atspi'),
         }[sys.platform]
-        with subprocess.Popen(program, stdout=subprocess.DEVNULL) as app:
+        env = dict(os.environ, LC_ALL='C.UTF-8', LANGUAGE='C') if sys.platform == 'linux' else None
+        with subprocess.Popen(program, stdout=subprocess.DEVNULL, env=env) as app:
             try:
                 yield app.pid, Path(program[0]).name, source
             finally:
@@ -98,6 +151,7 @@ def application(extra=False):
             print(name, 'nodes', len(nodes), 'named with bounds', len(named),
                   'stable', len(stable), 'issues', after['issues'], 'spaces', after['spaces'])
             assert len(stable) >= 2 and not after['capabilities']['capture']
+            check_controls(name, source, before, after, APP_CONTROLS[name])
             item = stable[0]
             hits = c.call('find', session=sid, selector={'name': item['name']})['matches']
             assert any(hit['id'] == item['id'] for hit in hits)

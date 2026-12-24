@@ -222,12 +222,18 @@ def main():
     for theme, score in report['staticMixedOCR'].items():
         assert score['recall'] >= 2/3 and score['precision'] >= .8, (theme, score)
     for result in report['results'].values():
+        # Borders on populated panels were a bigger source of spurious text
+        # than the empty scenes. Guard both while retaining localized recall.
+        ocr = result['aggregate']['ocr']
+        assert ocr['precision'] >= .85 and ocr['recall'] >= .85, ocr
         regular = result['scenes']['light_regular']
         assert regular['detector']['tp'] and regular['button']['tp']
         assert regular['ocr']['tp'] >= regular['controls']*2/3
         # Previously the full-page pass recovered no mixed-size captions.
         # Check both polarities separately so one cannot hide a regression.
         for theme in ('light', 'dark'):
+            decoys = result['scenes'][theme+'_decoys']['ocr']
+            assert decoys['fp'] == 0, (theme, decoys)
             mixed = result['scenes'][theme+'_mixed']
             for metric in ('ocr', 'button'):
                 score = mixed[metric]
