@@ -87,8 +87,10 @@ def inspect(browser, base, started, ready):
         # A renderer process can exist before its controls reach accessibility.
         def count(tree):
             assert not tree['capabilities']['capture']
-            if sys.platform in ('linux', 'win32'):
+            if sys.platform == 'linux':
                 assert 'polling' in tree['issues'], 'Chromium polling fallback not reported'
+            if sys.platform == 'win32':
+                assert 'polling' not in tree['issues'], 'Chromium UIA subscription unavailable'
             nodes, _ = replay.index(tree)
             names = {n.get('name') for n in nodes.values()
                      if n['role'] == 'button' and source in n['sources'] and not n['sensitive']}
@@ -129,6 +131,8 @@ def inspect(browser, base, started, ready):
             else:
                 assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
         assert not locate(before, 'Package ready') and not locate(before, 'Hidden control')
+        if sys.platform == 'win32':
+            notifications = c.call('status', session=sid)['notifications']
         signal(base/'ready.svg')
         for _ in range(16):
             time.sleep(.25)
@@ -136,6 +140,10 @@ def inspect(browser, base, started, ready):
             after = c.call('snapshot', session=sid)
             if locate(after, 'Package ready'):
                 break
+        if sys.platform == 'win32':
+            current = c.call('status', session=sid)['notifications']
+            print('UIA notifications before and after edit', notifications, current, flush=True)
+            assert current > notifications, 'Chromium edit had no UIA notification'
         first, last = check_controls('Chromium WebGL' if gpu else 'Chromium', source, before, after,
                                      dict.fromkeys(labels, 'button'), {'Prepare package': 'Package ready'})
         for controls in (first, last):

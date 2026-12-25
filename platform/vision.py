@@ -236,7 +236,14 @@ def decoration(image, row):
         if not (0 < x and x+w < image.width and 0 < y and y+h < image.height):
             return False
         pixels = image.load()
-        ink = pixels[x, y]
+        ink = pixels[x, y+h//2]
+        # At high DPI the sides and the turn at each corner can both
+        # span several physical pixels.
+        if row['name'] == '|' and w <= h*.4 and h >= 20 and all(
+                pixels[u, v] == ink for u in (x, x+w-1) for v in range(y+2, y+h-2)):
+            return all(any(pixels[d, v] == ink
+                           for d in range(max(0, u-3), min(image.width, u+4)))
+                       for u in (x, x+w-1) for v in (y-1, y+h))
         if (w == 1 or (w > 2 and (2*h, ink) in colors)) and all(
                 pixels[u, v] == ink for u in (x, x+w-1) for v in range(y, y+h)):
             return all(any(pixels[u+d, v] == ink for d in (-1, 0, 1))
@@ -431,6 +438,64 @@ class Engine:
         self.ocr.Clear()
         return rows
 
+    def split_toolbar(self, image, boxes, rows):
+        """Confirm a fused line against the interiors of distinct controls."""
+        from PIL import ImageOps
+
+        def caption(text):
+            # Ignore stray border marks, but keep decimal points, operators
+            # and other punctuation that can change a control's meaning.
+            return ''.join(text.casefold().split()).strip('[]‘’|').replace('|', '')
+
+        candidates = []
+        panels = sorted(n['box'] for n in boxes[:64])
+        for i, row in enumerate(rows):
+            border = '|' in row['name']
+            if not (border or row['confidence'] < .75) or not any(c.isalnum() for c in row['name']):
+                continue
+            x, y, w, h = row['box']
+            controls = [(u, v, a, b) for u, v, a, b in panels
+                        if 12 <= b <= 180 and 1.35*b <= a <= 720
+                        and v <= y+h/2 < v+b and h <= 1.2*b
+                        and (x <= u+a/2 < x+w if border else u <= x+w/2 < u+a)]
+            if not controls or (not border and len(controls) != 1):
+                continue
+            if any(a[0]+a[2] > b[0]+.1*b[2] for a, b in zip(controls, controls[1:])):
+                continue
+            candidates.append((i, controls))
+        if not any(len(c) > 1 for _, c in candidates):
+            return rows
+        budget = 12
+        mode = self.ocr.GetPageSegMode()
+        self.ocr.SetPageSegMode(7)
+        try:
+            # Working backwards keeps the original row indices valid.
+            for i, controls in reversed(candidates):
+                if len(controls) > budget:
+                    continue
+                parts = []
+                for x, y, w, h in controls:
+                    pad = round(h*.16)
+                    crop = image.crop((x+pad, y+pad, x+w-pad, y+h-pad)).convert('L')
+                    if crop.getpixel((0, 0)) < 128:
+                        crop = ImageOps.invert(crop)
+                    budget -= 1
+                    lines = self.text(ImageOps.expand(crop, 8, fill=crop.getpixel((0, 0))))
+                    if (len(lines) != 1 or lines[0]['confidence'] < .8
+                            or not any(c.isalnum() for c in lines[0]['name'])):
+                        break
+                    line = lines[0]
+                    line['box'][0] += x+pad-8
+                    line['box'][1] += y+pad-8
+                    parts.append(line)
+                else:
+                    # Never discard words or substitute unrelated nearby text.
+                    if ''.join(caption(p['name']) for p in parts) == caption(rows[i]['name']):
+                        rows[i:i+1] = parts
+        finally:
+            self.ocr.SetPageSegMode(mode)
+        return rows
+
     def recover_captions(self, gray, boxes, rows, nodes):
         # Only replace a weak, merged page line if separate, higher-confidence
         # captions confirm at least two controls inside it.
@@ -589,6 +654,10 @@ class Engine:
             if len(lines) == 1 and lines[0]['confidence'] >= .9:
                 return region([x, y, w, h], lines[0]['confidence'], lines[0]['name'])
 
+        if len(boxes) >= 2 and any('|' in row['name'] for row in rows):
+            began = time.perf_counter()
+            rows = self.split_toolbar(image, boxes, rows)
+            recovery += time.perf_counter()-began
         rows = group_lines(image, rows, boxes, reread)
         for row in rows:
             b = row['box']

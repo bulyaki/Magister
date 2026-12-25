@@ -280,6 +280,53 @@ def columns(session):
     return results
 
 
+def toolbar_scene(dark, scale, blank):
+    """Stacked gradient toolbars with varying type sizes and repeated actions."""
+    palette = (('#191c24', 61, '#f9faff', '#8791a3') if dark else
+               ('#e6eaf1', 239, '#18314f', '#77859a'))
+    bg, shade, ink, edge = palette
+    image = Image.new('RGB', (1024*scale, 480*scale), bg)
+    draw = ImageDraw.Draw(image)
+    truth = []
+    bands = [(59, 35, 17, ('Open file', 'Save as', 'Close', 'Reset', 'Import', 'Export', 'Share')),
+             (100, 30, 14, ('Cut', 'Copy', 'Paste', 'Delete', 'Undo', 'Redo', 'Reset')),
+             (136, 40, 19, ('Show grid', 'Snap', 'Align', 'Zoom in', 'Zoom out', 'Preview', 'Fit page'))]
+    for top, height, size, labels in bands:
+        font = ImageFont.truetype(FONT, size*scale)
+        y, w, h = top*scale, 128*scale, height*scale
+        for k, label in enumerate(labels):
+            x = (46+134*k)*scale
+            draw.rounded_rectangle((x, y, x+w-1, y+h-1), radius=4*scale, outline=edge, width=scale)
+            for dy in range(1, h-1):
+                tone = shade+10-round(20*dy/h)
+                pad = max(scale, 4*scale-min(dy, h-1-dy))
+                draw.line((x+pad, y+dy, x+w-1-pad, y+dy), fill=(tone-3, tone, tone+6))
+            if not blank:
+                draw.text((x+w//2, y+h//2), label, font=font, fill=ink, anchor='mm')
+                truth.append(((x, y, w, h), label))
+    return image, truth
+
+
+def toolbars(session):
+    engine = vision.Engine()
+    engine.session = InputProbe(session, 640)
+    mode = engine.ocr.GetPageSegMode()
+    totals = Counter()
+    results = {}
+    for theme in ('light', 'dark'):
+        for scale in (1, 2):
+            for blank in (False, True):
+                image, truth = toolbar_scene(theme == 'dark', scale, blank)
+                tree, _ = engine.inspect(image, adaptive=True, cache=False)
+                assert engine.ocr.GetPageSegMode() == mode
+                labels = [(n['box'], n['name']) for n in walk(tree) if 'ocr' in n['sources']]
+                counts = matches(truth, labels, 'ocr')
+                totals.update(counts)
+                key = f'{theme}_{scale}x' + ('_blank' if blank else '')
+                results[key] = summary(counts)
+    return dict(aggregate=summary(totals), scenes=results)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bridge', type=Path, help='trusted release detector.so on macOS or Linux')
@@ -301,8 +348,14 @@ def main():
                   staticMixedOCR=static_mixed(session),
                   multilineOCR=multiline(session),
                   columnOCR=columns(session),
+                  toolbarOCR=toolbars(session),
                   results={edge: evaluate(session, edge) for edge in (512, 640)})
     print(json.dumps(report, indent=2))
+    for scene, score in report['toolbarOCR']['scenes'].items():
+        if scene.endswith('_blank'):
+            assert score['fp'] == 0, (scene, score)
+        else:
+            assert score['recall'] >= .9 and score['precision'] >= .9, (scene, score)
     for scale, score in report['multilineOCR'].items():
         assert score['matched'] == 2 and score['separate'] == 2 and not score['acrossRule'], (scale, score)
     # Allow one font-dependent miss across both scales and both themes.

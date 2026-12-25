@@ -7,6 +7,7 @@ from branches import Branches
 from geometry import uia_box, uia_transform
 sys.coinit_flags = 0  # UIA callbacks use a multithreaded apartment.
 from comtypes import COMObject, COMError
+from comtypes.automation import VT_EMPTY
 from comtypes.client import CreateObject, GetModule
 
 uia = GetModule('UIAutomationCore.dll')
@@ -61,6 +62,12 @@ class Events(COMObject):
         return self.note(sender)
 
     def HandlePropertyChangedEvent(self, this, sender, prop, value):
+        # UIA passes an [in] VARIANT by value. ctypes copies the header, but
+        # UIA still owns the BSTR or SAFEARRAY it points to. Disarm only the
+        # callback's own copy before comtypes.__del__ calls VariantClear.
+        # Assigning value.value = None would free the payload immediately.
+        if value._b_needsfree_:
+            value.vt = VT_EMPTY
         return self.note(sender)
 
 
@@ -135,13 +142,7 @@ class Target:
         self.listener = Events()
         self.events = False
         self.seen = 0
-        # Subscribing during Chromium renderer startup reproduced native heap
-        # corruption while the document was being replaced. Read that window
-        # synchronously and keep only scalar runtime IDs between traversals.
-        widget = ct.create_unicode_buffer(256)
-        user.GetClassNameW(wt.HWND(self.hwnd), widget, len(widget))
-        self.chromium = widget.value.startswith('Chrome_WidgetWin_')
-        if not self.chromium and user.IsWindowVisible(wt.HWND(self.hwnd)):
+        if user.IsWindowVisible(wt.HWND(self.hwnd)):
             self.subscribe()
 
     def main_window(self):
@@ -280,7 +281,17 @@ class Target:
                 self.elements = {k: v for k, v in self.elements.items() if k in self.branches.paths}
                 return result, issues
             elements.clear()
-        root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
+        try:
+            root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
+        except COMError as error:
+            # UIA can return E_FAIL as an opening renderer replaces its
+            # document. Retry this read once, only on the original live HWND.
+            if error.hresult != -2147467259 or launch_budget(self.pid) < .04:
+                raise
+            if kernel.WaitForSingleObject(wt.HANDLE(self.process), 40) != 258:
+                raise RuntimeError('TARGET_GONE')
+            self.check()
+            root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
         bounds = root.CachedBoundingRectangle
         mapping = uia_transform(bounds, geometry[1])
         tree = walk(root, 0)
