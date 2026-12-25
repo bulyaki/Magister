@@ -246,11 +246,12 @@ impl Session {
                 ensure!(native_process(&target) == process, "TARGET_CHANGED");
                 worker = Worker::new()?;
                 startup_recovery = Some(reason);
-                let r = worker.request_until(&target, deadline)?;
-                ensure!(native_process(&target) == process, "TARGET_CHANGED");
-                r
+                worker.request_until(&target, deadline)?
             }
         };
+        if process.is_some() {
+            ensure!(native_process(&target) == process, "TARGET_CHANGED");
+        }
         let t = Instant::now();
         let s = decode(
             r["snapshot"].take(),

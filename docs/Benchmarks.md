@@ -6,6 +6,24 @@
 
 ### Four competitors on four virtual CPUs
 
+**86/90 cold CLI launches finished below 500 ms.** Pooled p50 was 356.77 ms, p95 was 476.04 ms and maximum was 620.18 ms. The four misses took 504.20, 535.32, 554.76 and 620.18 ms. No guest major faults occurred in the three batches. Only the first batch met the target on every launch.
+
+Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` with the release binary and vision interpreter configured. The four-vCPU Debian 13 ARM64 VM ran four single-threaded factorial loops. Each row covers 30 new CLI processes, 100 forced reads after five warmups and ten settled edits. X11 capture, full-resolution OCR and the 512-pixel CPU detector ran on the same 1200 × 720 canvas as the previous milestone. The pinned tesserocr 2.13.0 wheel, Tesseract 5.5.4, Pillow 11.1.0, ONNX Runtime 1.32.0 and both model digests were unchanged. Coverage remained partial. CLI and MCP snapshots were 7,863 and 17,267 bytes.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 335.33 / 407.88 / 476.04 | 0 | 19.54 / 27.58 | 217.85 / 256.62 |
+| 2 | 367.80 / 554.76 / 620.18 | 2 | 26.84 / 62.40 | 174.44 / 249.92 |
+| 3 | 356.02 / 504.20 / 535.32 | 2 | 17.46 / 26.89 | 192.08 / 304.63 |
+
+The one-shot Linux worker starts Tesseract before importing the detector executor. It uses the [Tesseract 5 C API](https://github.com/tesseract-ocr/tesseract/blob/5.5.0/include/tesseract/capi.h) to initialize from the same bounded, SHA-256-verified bytes it read. It rejected shortened, extended and altered models. The native reader and Python binding agreed on text, boxes and reported confidence for ten independent scenes, a blank frame and both large canvas states. All eight before/after snapshots matched the previous build across four fixture types. Splitting images horizontally changed recognition even at clear gaps and was discarded.
+
+In a separate alternating comparison, 30 fresh processes per binary returned identical trees. The previous build measured 347.78 / 527.30 / 639.45 ms p50 / p95 / maximum with three misses. The new build measured 347.50 / 493.06 / 599.95 ms with one miss. Median performance was essentially unchanged. Host scheduling varied, so the difference between the two 90-launch series cannot be attributed solely to code. A baseline batch just after boot had 16 misses and a maximum of 2,109.29 ms. An intermediate build that resolved OCR synchronously had two misses in 30 and three more in an alternating comparison where the previous build missed once.
+
+Twenty additional instrumented cold launches measured median / p95 ms of 90.77 / 129.68 waiting for OCR initialization after capture, 158.27 / 226.99 in recognition and line extraction, 7.94 / 17.32 for native traversal, 30.17 / 43.04 for capture, 145.56 / 194.36 for detection and 0.15 / 0.38 for grouping. Recognition consumed 86.99 / 112.49 ms of thread CPU. Detection overlaps OCR. These phases cannot be added. Provider time was 337.04 / 543.86 ms. The diagnostic interpreter wrapper was excluded from all CLI percentiles.
+
+#### Previous measurements at 9a627cf
+
 **The 500 ms target remains open.** With the pinned tesserocr 2.13.0 wheel (Tesseract 5.5.4), 70/90 cold starts finished below 500 ms. The pooled p50 was 384.42 ms, p95 was 613.05 ms and maximum was 1,017.62 ms. The slowest launch consumed 773.45 ms user and 287.28 ms system CPU across concurrent work, with 220 involuntary switches. No guest major faults occurred in those 90 starts. Diagnostic traces showed substantial time in OCR initialization and recognition. X11 transport alone cannot account for the variation.
 
 Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` on Debian 13 ARM64, four vCPUs and 5 GiB RAM. Four separate single-threaded factorial loops stay active through each batch of 30 cold launches, 100 unchanged refreshes after five warmups and ten edits. The live 1200 × 720 Xvfb window uses native AT-SPI, full logical resolution OCR, a 512-pixel detector input and ONNX Runtime 1.32.0 with one inference thread. Coverage is partial. CLI / MCP snapshot sizes were 7,863 / 17,267 bytes with the pin and 7,862 / 17,265 bytes with Debian tesserocr 2.7.0 (Tesseract 5.5.0). Both used Pillow 11.1.0 and the same verified model files.
@@ -120,6 +138,12 @@ All runs used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5
 
 ### Multiline captions across columns
 
+**16/16 exact captions and 16/16 independent actions on each platform.** Both Linux OCR packages, both Mac detector bindings and the Windows Python detector passed with zero false joins. The ten original scene reports, static mixed and earlier wrapped-caption scores matched the previous build with the corresponding dependencies. Linux again matched 34/34 seeded labels in the eight real application windows.
+
+The grouping pass distinguishes a detector box that hugs individual words from a separate control with its own border or background. It can re-read up to four ambiguous short lines. Recovering a colon requires visible trailing ink and a new recognition agreeing on the preceding text. Case corrections must preserve the letters and improve confidence. The checks also verify that retries restore sparse page mode. These scores cover the fixed two-column layouts, fonts, themes and scales below.
+
+#### Previous measurements at 9a627cf
+
 The expanded `python scripts/app_ocr.py` check matched **34/34** seeded labels with each Linux OCR package in eight disposable Mousepad and Zenity windows. The previous binary matched 33/34 on Debian. Its 1× three-line prompt remained split. Both scales now produce a single parent with three ordered OCR lines and their original boxes. Unscored window chrome remains outside the denominator.
 
 `python scripts/accuracy.py` also checks two columns of interleaved text, three-line captions, punctuation, a dividing rule and adjacent actions on light and dark backgrounds at 1× and 2×. A group must preserve each child's location, reading order and text. The exact score additionally requires every character to match the reference.
@@ -151,6 +175,18 @@ On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bu
 The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
 
 ### Linux Chromium startup recovery
+
+#### First-window readiness on three platforms
+
+Run `python scripts/browser.py --launch` and `python scripts/browser.py --launch --navigate` on an interactive desktop, or prefix both with `bash scripts/x11-session.sh` on headless Linux. Opening starts at process creation on Linux and Windows and at NSRunningApplication registration on Mac. The test records how many expected controls were visible at open before refreshing. It requires a separate renderer, all 66 controls, stable identities across the subsequent edit and successful replay or explicit resync.
+
+* On Debian, two of three initial launches returned `NATIVE_UNAVAILABLE`. The third needed a replacement worker. The provider now checks for AT-SPI membership and the first child during the first 2.5 seconds of process life. It checks the start tick while waiting and the Rust host verifies process identity before accepting the opening snapshot. Six immediate launches, including three document replacements, passed without a replacement worker. Opens took 190–879 ms. Two first-renderer checks and an ordinary launch also passed.
+* On macOS, Chrome could already be registered while AX returned `kAXErrorCannotComplete` and no window. Only the first read of a recently launched process can wait for a window. It rechecks permission and target lifetime during a two-second retry budget. Immediate registration, immediate registration with navigation and first-renderer checks passed. A further navigation took ten window retries and two refreshes to reach 66 controls. Metal rendering passed. Opening before registration can still return `TARGET_GONE`.
+* On Windows, opening at launch initially returned `TARGET_GONE` after 197 ms. The provider now holds a process handle while waiting for a unique visible window during the first 2.5 seconds of process life. This exposed a second failure. Three traced runs reached 66 controls and then lost the worker with native exception `0xc0000374`. Chromium widget windows now use synchronous UIA reads without event subscriptions or retained element proxies. Five immediate launches including two replacements and a D3D11 check passed. The five opens took 257–309 ms and initially had zero expected controls. Other windows retained event-driven branch reuse and passed popup checks. The precise source of heap corruption remains unconfirmed.
+
+The readiness budgets limit retries. An individual OS call can run past them. These observations reproduce specific startup races and do not establish the cause of the historical uninstrumented provider exit.
+
+#### Previous document replacement investigation
 
 Chromium 156 on Debian reproduced a failure **after** open. One of five early launches opened with zero test controls, refreshed to 66 and lost the worker on a later change query. A controlled navigation from an empty test page reproduced a segmentation fault while releasing previous AT-SPI identities. Keeping only scalar identities still produced a fault during GLib event dispatch. These traces do not explain the earlier uninstrumented exit during open.
 

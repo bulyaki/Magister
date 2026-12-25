@@ -1,6 +1,7 @@
 // One worker owns one target. All entry points and AX callbacks run on its main thread.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <libproc.h>
 
 static NSRunningApplication *target;
 static AXUIElementRef app;
@@ -14,6 +15,7 @@ static NSUInteger reads, reused;
 static NSUInteger nextID, events;
 static NSData *reply;
 static BOOL subscribed;
+static BOOL firstRead = YES;
 
 static void changed(AXObserverRef sender, AXUIElementRef element, CFStringRef name,
                     CFDictionaryRef info, void *context) {
@@ -40,6 +42,12 @@ static void changed(AXObserverRef sender, AXUIElementRef element, CFStringRef na
 
 bool magister_trusted(void) { return AXIsProcessTrusted(); }
 
+static void observeApplication(void) {
+    for (NSString *name in @[@"AXWindowCreated", @"AXFocusedWindowChanged", @"AXMenuOpened",
+                             @"AXTitleChanged", @"AXValueChanged"])
+        AXObserverAddNotification(observer, app, (__bridge CFStringRef)name, NULL);
+}
+
 bool magister_open(pid_t pid) {
     @autoreleasepool {
         if (target || pid <= 0) return false;
@@ -54,9 +62,7 @@ bool magister_open(pid_t pid) {
         if (AXObserverCreateWithInfoCallback(pid, changed, &observer) == kAXErrorSuccess) {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer),
                                kCFRunLoopDefaultMode);
-            for (NSString *name in @[@"AXWindowCreated", @"AXFocusedWindowChanged", @"AXMenuOpened",
-                                     @"AXTitleChanged", @"AXValueChanged"])
-                AXObserverAddNotification(observer, app, (__bridge CFStringRef)name, NULL);
+            observeApplication();
         }
         return true;
     }
@@ -174,17 +180,49 @@ static const void *serialize(NSDictionary *data, size_t *length) {
     return reply.bytes;
 }
 
+static BOOL justLaunched(void) {
+    // NSRunningApplication.launchDate can still be nil during registration.
+    // Only query the approved PID, and only on an unavailable first read.
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(target.processIdentifier, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info))
+        return NO;
+    NSTimeInterval age = NSDate.date.timeIntervalSince1970 -
+                         (info.pbi_start_tvsec + info.pbi_start_tvusec / 1e6);
+    return age >= 0 && age < 5.0;
+}
+
 // The returned bytes remain valid until the next snapshot, within this worker only.
 const void *magister_read(size_t *length, bool partial) {
     @autoreleasepool {
         if (!magister_alive()) return serialize(@{@"error":@"TARGET_GONE"}, length);
         if (!app || !AXIsProcessTrusted())
             return serialize(@{@"issues":@[@"ax_permission_missing"],@"roots":@[]}, length);
-        CFTypeRef copied = NULL;
-        AXError status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &copied);
-        NSArray *wins = CFBridgingRelease(copied);
-        if (status || ![wins isKindOfClass:NSArray.class] || !wins.count)
-            return serialize(@{@"issues":@[@"ax_windows_unavailable"],@"roots":@[]}, length);
+        // A newly registered application can expose its PID before its AX
+        // server or window exists. Keep the original target and let AX events
+        // wake the first read. Later queries never wait for another window.
+        BOOL opening = firstRead;
+        firstRead = NO;
+        NSUInteger retries = 0;
+        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2.0;
+        NSArray *wins;
+        for (;;) {
+            CFTypeRef copied = NULL;
+            AXError status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &copied);
+            wins = CFBridgingRelease(copied);
+            if (!status && [wins isKindOfClass:NSArray.class] && wins.count) break;
+            BOOL pending = status == kAXErrorCannotComplete || status == kAXErrorNoValue ||
+                           (!status && [wins isKindOfClass:NSArray.class] && !wins.count);
+            NSTimeInterval remaining = deadline - NSProcessInfo.processInfo.systemUptime;
+            if (!opening || !pending || retries >= 40 || remaining <= 0 || (!retries && !justLaunched()))
+                return serialize(@{@"issues":@[@"ax_windows_unavailable"],@"roots":@[]}, length);
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, MIN(0.05, remaining), true);
+            if (!magister_alive()) return serialize(@{@"error":@"TARGET_GONE"}, length);
+            if (!AXIsProcessTrusted())
+                return serialize(@{@"issues":@[@"ax_permission_missing"],@"roots":@[]}, length);
+            retries++;
+        }
+        // Initial subscriptions may also have preceded the AX server.
+        if (retries && observer) observeApplication();
         BOOL refresh = !partial || invalidateAll || !dirty.count || ![windows isEqual:wins];
         watch(wins);
         reads = reused = 0;
@@ -208,8 +246,10 @@ const void *magister_read(size_t *length, bool partial) {
         building = nil;
         [dirty removeAllObjects];
         invalidateAll = NO;
+        NSMutableDictionary *traversal = [@{@"reads":@(reads), @"reused":@(reused)} mutableCopy];
+        if (retries) traversal[@"windowRetries"] = @(retries);
         return serialize(@{@"roots":roots, @"issues":issues.allObjects, @"displays":frames,
-                           @"traversal":@{@"reads":@(reads), @"reused":@(reused)}}, length);
+                           @"traversal":traversal}, length);
     }
 }
 

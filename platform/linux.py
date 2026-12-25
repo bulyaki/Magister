@@ -57,8 +57,16 @@ class Target:
         self.handle = info.get('handle')
         self.border = info.get('border')
         desk = Atspi.get_desktop(0)
-        self.apps = [obj for i in range(desk.get_child_count())
-                     if (obj := desk.get_child_at_index(i)) and obj.get_process_id() == self.pid]
+
+        def matching_apps():
+            return [obj for i in range(desk.get_child_count())
+                    if (obj := desk.get_child_at_index(i)) and obj.get_process_id() == self.pid]
+
+        self.apps = matching_apps()
+        self.window_retries = 0
+        if (not self.handle and info.get('mode') == 'native'
+                and not any(app.get_child_count() for app in self.apps)):
+            self.await_window(matching_apps)
         self.dirty = True
         self.events = False
         self.chromium = False
@@ -82,6 +90,38 @@ class Target:
                 self.events |= bool(self.listener.register_with_app('object', None, app))
             except (AttributeError, TypeError, GLib.Error):
                 pass
+
+    def await_window(self, matching_apps):
+        # The PID can precede both registry membership and the first frame.
+        # Only wait during the first seconds of this process's lifetime.
+        import time
+
+        def started():
+            try:
+                with open(f'/proc/{self.pid}/stat', 'rb') as stat:
+                    # Field 22, after a parenthesized name that can contain ')'.
+                    return int(stat.read().rsplit(b')', 1)[1].split()[19])
+            except (OSError, ValueError, IndexError):
+                return None
+
+        birth = started()
+        if birth is None:
+            return
+        deadline = birth/os.sysconf('SC_CLK_TCK') + 2.5
+        context = self.glib.MainContext.default()
+        while (remaining := deadline-time.clock_gettime(time.CLOCK_BOOTTIME)) > 0:
+            time.sleep(min(.04, remaining))
+            if started() != birth:
+                raise RuntimeError('TARGET_CHANGED')
+            self.window_retries += 1
+            # Before subscribing to any object events, drain the registry's
+            # pending additions. Once a window appears Chromium stays on polls.
+            for _ in range(32):
+                if not context.iteration(False):
+                    break
+            self.apps = matching_apps()
+            if any(app.get_child_count() for app in self.apps):
+                return
 
     def discover(self):
         previous = self.transform
@@ -236,6 +276,9 @@ class Target:
         else:
             reused = self.branches.reused
         self.traversal = dict(reads=50000-remaining, reused=reused, boundsChecks=probes)
+        if self.window_retries:
+            self.traversal['windowRetries'] = self.window_retries
+            self.window_retries = 0
         return self.branches.install(roots, self.events and 'atspi_partial' not in issues), issues
 
     def capture(self):

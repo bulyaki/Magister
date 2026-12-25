@@ -22,16 +22,36 @@ def foreground_inference():
     ctypes.CDLL(None).pthread_set_qos_class_self_np(0x19, 0)  # QOS_CLASS_USER_INITIATED
 
 
-def load_ocr(single_linux=False):
-    if single_linux:
-        try:
-            from linux_ocr import OCR
-        except (ImportError, AttributeError, OSError):
-            pass  # Some wheels do not export the C ABI.
-        else:
-            return OCR()
+def load_ocr():
     from model_loader import ocr
     return ocr()
+
+
+def start_linux_ocr():
+    # Start the longest dependency before importing the detector executor.
+    # A single consumer joins this thread before using the API on the frame.
+    from threading import Thread
+
+    class Loader(Thread):
+        def run(self):
+            try:
+                try:
+                    from linux_ocr import OCR
+                except (ImportError, AttributeError, OSError):
+                    OCR = load_ocr  # Some wheels keep the C ABI private.
+                self.value = OCR()
+            except Exception as error:
+                self.error = error
+
+        def result(self):
+            self.join()
+            if hasattr(self, 'error'):
+                raise self.error
+            return self.value
+
+    task = Loader()
+    task.start()
+    return task
 
 
 def load_detector():
@@ -166,10 +186,12 @@ class Session:
                     gc.disable()
                 # Only model initialization runs concurrently. Neither task
                 # receives pixels, native handles or access to the other model.
+                pending = start_linux_ocr() if single_linux else None
                 from concurrent.futures import ThreadPoolExecutor
                 foreground = sys.platform == 'darwin' and request.get('oneShot')
-                pool = ThreadPoolExecutor(max_workers=2, initializer=foreground_inference if foreground else None)
-                self.loading = (pool.submit(load_ocr, single_linux), pool.submit(load_detector), pool)
+                pool = ThreadPoolExecutor(max_workers=1 if single_linux else 2,
+                                          initializer=foreground_inference if foreground else None)
+                self.loading = (pending or pool.submit(load_ocr), pool.submit(load_detector), pool)
             if not self.target:
                 api = platform_api()
                 if sys.platform == 'linux' and request.get('oneShot'):

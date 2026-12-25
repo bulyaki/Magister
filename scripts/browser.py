@@ -1,5 +1,6 @@
 """Check an isolated Chromium application.
 
+--launch opens at process registration, before waiting for a renderer.
 --early probes the first renderer. --navigate deliberately changes documents
 after open so the initial accessibility tree cannot already have the buttons.
 """
@@ -16,7 +17,8 @@ from verify_live import check_controls
 
 gpu = '--gpu' in sys.argv
 navigate = '--navigate' in sys.argv
-early = '--early' in sys.argv or (navigate and sys.platform == 'linux')
+launch = '--launch' in sys.argv
+early = launch or '--early' in sys.argv or (navigate and sys.platform == 'linux')
 
 
 def renderer(pid):
@@ -60,14 +62,15 @@ def linux_gpu(renderer_name):
                        f'Bound display adapters: {adapters}')
 
 
-def inspect(browser, base, started, rendered):
+def inspect(browser, base, started, ready):
     assert browser.poll() is None and (early or renderer(browser.pid)), 'no separate renderer'
     os.environ.update(MAGISTER_APP='BrowserTest', MAGISTER_PID=str(browser.pid))
     c = Client()
     try:
         labels = ['Keep selection', 'Prepare package']+[f'Channel {i}' for i in range(1, 65)]
         source = dict(darwin='ax', win32='uia', linux='atspi')[sys.platform]
-        timing = dict(rendererMs=round(1000*(rendered-started)), early=early, navigate=navigate)
+        timing = dict(early=early, navigate=navigate, launch=launch)
+        timing['registrationMs' if launch else 'rendererMs'] = round(1000*(ready-started))
         opening = time.monotonic()
         reply = c.request('tools/call', dict(name='magister_open', arguments=dict(app='BrowserTest')))
         timing.update(openMs=round(1000*(time.monotonic()-opening)))
@@ -77,12 +80,14 @@ def inspect(browser, base, started, rendered):
             print('Browser startup', json.dumps(dict(timing, error=opened['error'])), flush=True)
             raise AssertionError(opened['error'])
         timing['recovery'] = opened.get('startupRecovery')
+        if 'windowRetries' in (opened.get('traversal') or {}):
+            timing['windowRetries'] = opened['traversal']['windowRetries']
         sid = opened['session']
         # Read the actual opening revision before forcing a fresh traversal.
         # A renderer process can exist before its controls reach accessibility.
         def count(tree):
             assert not tree['capabilities']['capture']
-            if sys.platform == 'linux':
+            if sys.platform in ('linux', 'win32'):
                 assert 'polling' in tree['issues'], 'Chromium polling fallback not reported'
             nodes, _ = replay.index(tree)
             names = {n.get('name') for n in nodes.values()
@@ -105,6 +110,8 @@ def inspect(browser, base, started, rendered):
         timing.update(reads=reads, afterRefresh=found, elapsedMs=round(1000*(time.monotonic()-started)))
         print('Browser startup', json.dumps(timing), flush=True)
         assert found == len(labels), 'Renderer controls incomplete after startup'
+        if launch:
+            assert browser.poll() is None and renderer(browser.pid), 'no separate renderer'
         nodes, _ = replay.index(before)
         print('Browser with renderer', sys.platform, len(nodes), 'nodes', before['issues'], flush=True)
         assert not before['capabilities']['capture']
@@ -154,6 +161,8 @@ def signal(path):
 
 
 def run():
+    if launch and sys.platform == 'darwin':
+        import AppKit
     default = {'darwin': '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
                'linux': 'chromium', 'win32': 'C:/Program Files/Google/Chrome/Application/chrome.exe'}
     exe = os.getenv('MAGISTER_BROWSER', default[sys.platform])
@@ -219,15 +228,23 @@ def run():
                 while time.monotonic() < deadline:
                     if browser.poll() is not None:
                         raise RuntimeError(f'browser exited with {browser.returncode}')
+                    if launch:
+                        # AX binds an NSRunningApplication. Before registration
+                        # a PID alone is insufficient to open a Mac target.
+                        if (sys.platform != 'darwin' or
+                                AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(browser.pid)):
+                            break
+                        time.sleep(.01)
+                        continue
                     time.sleep(.04 if early else .4)
                     if renderer(browser.pid):
                         break
                 else:
-                    raise RuntimeError('no separate renderer')
-                rendered = time.monotonic()
+                    raise RuntimeError('no process registration' if launch else 'no separate renderer')
+                ready = time.monotonic()
                 if not early:
                     time.sleep(1.5)
-                inspect(browser, base, started, rendered)
+                inspect(browser, base, started, ready)
             finally:
                 if browser.poll() is None:
                     browser.terminate()

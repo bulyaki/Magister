@@ -6,13 +6,16 @@ Python binding is still used when the symbols are private or unavailable.
 ABI reference: https://github.com/tesseract-ocr/tesseract/blob/5.5.0/include/tesseract/capi.h
 """
 import ctypes as c
+import hashlib
 import os
 import sys
 from importlib.machinery import ExtensionFileLoader, PathFinder
 from importlib.util import find_spec
 from weakref import finalize
 
-from model_loader import verified, ENG, MODELS
+from model_loader import ENG, MODELS
+
+ENG_BYTES = 4_113_088
 
 
 def backend():
@@ -51,7 +54,7 @@ def bind(name, result, *args):
 
 
 create = bind('BaseAPICreate', ptr)
-init = bind('BaseAPIInit3', num, ptr, string, string)
+init = bind('BaseAPIInit5', num, ptr, string, num, string, num, ptr, num, ptr, ptr, c.c_size_t, num)
 delete = bind('BaseAPIDelete', None, ptr)
 set_mode = bind('BaseAPISetPageSegMode', None, ptr, num)
 get_mode = bind('BaseAPIGetPageSegMode', num, ptr)
@@ -70,12 +73,18 @@ clear = bind('BaseAPIClear', None, ptr)
 
 class OCR:
     def __init__(self):
-        verified('eng.traineddata', ENG)
+        # Supply exactly the bytes verified here. Init5 consumes the buffer
+        # synchronously, without a second file lookup or read. Bound the read
+        # to the pinned model length plus one byte to reject trailing data.
+        with (MODELS/'eng.traineddata').open('rb') as model:
+            data = model.read(ENG_BYTES+1)
+        if len(data) != ENG_BYTES or hashlib.sha256(data).hexdigest() != ENG:
+            raise RuntimeError('MODEL_DIGEST_MISMATCH')
         self.p = create()
         if not self.p:
             raise RuntimeError('OCR_INIT_FAILED')
         finalize(self, delete, self.p)
-        if init(self.p, os.fsencode(MODELS), b'eng'):
+        if init(self.p, data, len(data), b'eng', 3, None, 0, None, None, 0, 0):  # OEM_DEFAULT
             raise RuntimeError('OCR_INIT_FAILED')
         self.SetPageSegMode(11)  # PSM_SPARSE_TEXT
 

@@ -44,11 +44,30 @@ def region(box, score, name=None):
     return node
 
 
-def group_lines(image, rows, boxes):
+def glyph_box(image, line, box, background):
+    """A detector proposal hugging the letters on a continuous background."""
+    if ' ' not in line['name']:
+        return False
+    x, y, w, h = line['box']
+    if box:
+        a, b, r, s = box['box']
+        if max(abs(x-a), abs(y-b), abs(x+w-a-r), abs(y+h-b-s)) > .25*h:
+            return False
+    # A distinct border or backplate remains a hard grouping boundary.
+    if x < 3 or y < 2 or x+w+3 > image.width or y+h+2 > image.height:
+        return False
+    edges = [(x-3, y-2, x+w+3, y-1), (x-3, y+h+1, x+w+3, y+h+2),
+             (x-3, y, x-2, y+h), (x+w+2, y, x+w+3, y+h)]
+    return all(abs(value-tone) <= 12 for edge in edges
+               for pair, tone in zip(image.crop(edge).getextrema(), background) for value in pair)
+
+
+def group_lines(image, rows, boxes, reread):
     """Infer short wrapped labels, retaining the exact OCR lines as children."""
-    if not any(row['name'][0].islower() or row['name'].endswith(':') for row in rows):
+    if len(rows) < 2:
         return rows
     grouped = []
+    absorbed = set()
     for row in sorted(rows, key=lambda n: n['box'][1]):
         u, v, width, height = row['box']
         # Reading order interleaves columns. Look for the nearest overlapping
@@ -64,20 +83,29 @@ def group_lines(image, rows, boxes):
             grouped.append(row)
             continue
         ending = previous['name'][-1]
+        uppercase = row['name'][0].isupper()
+        check_colon = uppercase and ending.isalnum() and not previous['children']
+        continuation = row['name'][0].islower() or (ending == ':' and uppercase) or check_colon
         if (not (ending.isalnum() or ending in ',:')
-                or not (row['name'][0].islower() or ending == ':' and row['name'][0].isupper())
+                or not continuation
                 or min(previous['confidence'], row['confidence']) < .5
-                or len(previous['name'])+1+len(row['name']) > 160
+                or len(previous['name'])+1+len(row['name'])+int(check_colon) > 160
                 or len(previous['children']) >= 4):
             grouped.append(row)
             continue
         gap = v-y-h
         size = max(h, height)
         aligned = min(abs(x-u), abs(x+w/2-u-width/2)) <= .35*size
-        if (not aligned or size > 256 or min(h, height) < .65*size or not 1 <= gap <= .75*size
-                or owner(boxes, last['box']) is not owner(boxes, row['box'])):
+        if not aligned or size > 256 or min(h, height) < .65*size or not 1 <= gap <= .75*size:
             grouped.append(row)
             continue
+        above, below = owner(boxes, last['box']), owner(boxes, row['box'])
+        if above is not below:
+            bg = image.getpixel((x, y+h))
+            if (check_colon or not glyph_box(image, last, above, bg)
+                    or not glyph_box(image, row, below, bg)):
+                grouped.append(row)
+                continue
         # Glyphs can extend beyond OCR bounds. Allow a few ink columns
         # but require a continuous blank band and reject rules and borders.
         strip = image.crop((min(x, u), y+h, max(x+w, u+width), v))
@@ -104,6 +132,22 @@ def group_lines(image, rows, boxes):
             if sum(columns) > .25*strip.width or bytes((gap+1)//2) not in bytes(bands):
                 grouped.append(row)
                 continue
+        if check_colon:
+            # Never attach a title-case label based on spacing alone.
+            refined = reread(previous, True)
+            if not refined or refined['name'] != previous['name']+':':
+                grouped.append(row)
+                continue
+            previous = refined
+        if (row['confidence'] < .95 and row['name'][0].islower()
+                and any(word[0].isupper() for word in row['name'].split())):
+            refined = reread(row, False)
+            if (refined and refined['confidence'] > row['confidence']
+                    and len(refined['name']) == len(row['name'])
+                    and refined['name'].casefold() == row['name'].casefold()):
+                row = refined
+        if above is not below:
+            absorbed.update(id(n) for n in (above, below) if n)
         left, top, span, _ = previous['box']
         box = [min(left, u), top, max(left+span, u+width)-min(left, u), v+height-top]
         label = region(box, min(.85, previous['confidence'], row['confidence']),
@@ -111,6 +155,8 @@ def group_lines(image, rows, boxes):
         label['children'] = (previous['children'] or [previous])+[row]
         grouped.pop(index)
         grouped.append(label)
+    if absorbed:
+        boxes[:] = [n for n in boxes if id(n) not in absorbed]
     # Keep the original detector assignment order if no lines were joined.
     return grouped if len(grouped) < len(rows) else rows
 
@@ -506,7 +552,44 @@ class Engine:
         detected = time.perf_counter()
         nodes = []
         gray = None
-        rows = group_lines(image, rows, boxes)
+        retries = 0
+        recovery = 0
+
+        def reread(line, punctuation):
+            # A sparse page pass can truncate trailing punctuation or confuse
+            # case. Retry only short, ambiguous wrapped lines within a cap.
+            nonlocal retries, recovery
+            x, y, w, h = line['box']
+            right = x+w+round(h/2)
+            if (retries >= 4 or not 8 <= h <= 96 or w > 50*h or x < 2 or y < 1
+                    or right > image.width or y+h >= image.height):
+                return None
+            crop = image.crop((x-2, y-1, right, y+h+1)).convert('L')
+            bg = crop.getpixel((0, 0))
+            if punctuation:
+                margin = crop.crop((w+3, 1, crop.width, h+1))
+                ink = margin.point(lambda v: 255 if abs(v-bg) >= 30 else 0).getbbox()
+                if not ink:
+                    return None
+                w += 1+ink[2]
+            from PIL import ImageOps
+            began = time.perf_counter()
+            retries += 1
+            if bg < 128:
+                crop = ImageOps.invert(crop)
+                bg = 255-bg
+            crop = crop.resize((round(crop.width*22/crop.height), 22), Image.Resampling.BILINEAR)
+            mode = self.ocr.GetPageSegMode()
+            self.ocr.SetPageSegMode(7)
+            try:
+                lines = self.text(ImageOps.expand(crop, 10, fill=bg))
+            finally:
+                self.ocr.SetPageSegMode(mode)
+                recovery += time.perf_counter()-began
+            if len(lines) == 1 and lines[0]['confidence'] >= .9:
+                return region([x, y, w, h], lines[0]['confidence'], lines[0]['name'])
+
+        rows = group_lines(image, rows, boxes, reread)
         for row in rows:
             b = row['box']
             container = owner(boxes, b)
@@ -524,11 +607,10 @@ class Engine:
                 if panel:
                     row.update(box=panel, role='button', confidence=min(.5, row['confidence']))
                 nodes.append(row)
-        recovery = 0
         if len(boxes) >= 4 and len(rows)*2 < len(boxes):
             began = time.perf_counter()
             self.recover_captions(gray if gray is not None else image.convert('L'), boxes, rows, nodes)
-            recovery = time.perf_counter()-began
+            recovery += time.perf_counter()-began
             boxes.sort(key=lambda n: area(n['box']))
         for i, n in enumerate(boxes):
             b = n['box']

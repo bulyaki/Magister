@@ -228,6 +228,7 @@ def columns(session):
     """Interleaved columns, punctuation, a rule and independent menu actions."""
     engine = vision.Engine()
     engine.session = session
+    mode = engine.ocr.GetPageSegMode()
     captions = [(50, 30, ('Select an', 'output file', 'to continue.')),
                 (415, 30, ('Save the', 'current project', 'before closing')),
                 (50, 148, ('Destination:', 'Project Files')),
@@ -244,6 +245,7 @@ def columns(session):
                     draw.text((x*scale, (y+23*i)*scale), line, font=font, fill=ink, anchor='lt')
             draw.line((30*scale, 275*scale, 250*scale, 275*scale), fill='#7888a5', width=scale)
             tree, _ = engine.inspect(image, cache=False)
+            assert engine.ocr.GetPageSegMode() == mode
             labels = [n for n in walk(tree) if 'ocr' in n['sources']]
             names = Counter(n['name'] for n in labels)
             # Verify the parent and the original lines in their respective
@@ -303,8 +305,11 @@ def main():
     print(json.dumps(report, indent=2))
     for scale, score in report['multilineOCR'].items():
         assert score['matched'] == 2 and score['separate'] == 2 and not score['acrossRule'], (scale, score)
-    for scene, score in report['columnOCR'].items():
-        assert score['matched'] >= 2 and score['threeLine'] and score['punctuationGroups'], (scene, score)
+    # Allow one font-dependent miss across both scales and both themes.
+    columns_report = report['columnOCR']
+    assert sum(s['expected']-s['matched'] for s in columns_report.values()) <= 1, columns_report
+    for scene, score in columns_report.items():
+        assert score['threeLine'] and score['punctuationGroups'], (scene, score)
         assert score['separate'] == 4 and not score['falseJoins'], (scene, score)
     for theme, score in report['staticMixedOCR'].items():
         assert score['recall'] >= 2/3 and score['precision'] >= .8, (theme, score)

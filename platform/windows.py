@@ -95,19 +95,33 @@ def app_windows(pid, parent=None):
     return sorted(windows)
 
 
-def main_window(pid):
-    windows = app_windows(pid)
-    if len(windows) != 1:
-        raise RuntimeError('AMBIGUOUS_WINDOW' if windows else 'TARGET_GONE')
-    return windows[0]
+def launch_budget(pid):
+    # Only a missing first window needs process creation time. Keep ordinary
+    # UIA reads independent of PROCESS_QUERY_LIMITED_INFORMATION access.
+    query = kernel.OpenProcess(0x1000, False, pid)
+    if not query:
+        return 0
+    try:
+        born, ended, system, cpu, now = (ct.c_uint64() for _ in range(5))
+        if not kernel.GetProcessTimes(wt.HANDLE(query), ct.byref(born), ct.byref(ended),
+                                      ct.byref(system), ct.byref(cpu)):
+            return 0
+        kernel.GetSystemTimeAsFileTime(ct.byref(now))
+        age = (now.value-born.value)/10_000_000
+        return 2.5-age if 0 <= age < 2.5 else 0
+    finally:
+        kernel.CloseHandle(wt.HANDLE(query))
 
 
 class Target:
     def __init__(self, info):
         self.pid = info['pid']
-        self.hwnd = info.get('handle') or main_window(self.pid)
         # A process handle pins the identity even if the PID is reused.
         self.process = kernel.OpenProcess(0x00100000, False, self.pid)
+        if not self.process:
+            raise RuntimeError('TARGET_GONE')
+        self.window_retries = 0
+        self.hwnd = info.get('handle') or self.main_window()
         self.check()
         self.api = CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
         self.cache = self.api.CreateCacheRequest()
@@ -121,8 +135,29 @@ class Target:
         self.listener = Events()
         self.events = False
         self.seen = 0
-        if user.IsWindowVisible(wt.HWND(self.hwnd)):
+        # Subscribing during Chromium renderer startup reproduced native heap
+        # corruption while the document was being replaced. Read that window
+        # synchronously and keep only scalar runtime IDs between traversals.
+        widget = ct.create_unicode_buffer(256)
+        user.GetClassNameW(wt.HWND(self.hwnd), widget, len(widget))
+        self.chromium = widget.value.startswith('Chrome_WidgetWin_')
+        if not self.chromium and user.IsWindowVisible(wt.HWND(self.hwnd)):
             self.subscribe()
+
+    def main_window(self):
+        import time
+        windows = app_windows(self.pid)
+        if not windows:
+            deadline = time.monotonic()+launch_budget(self.pid)
+            while not windows and (remaining := deadline-time.monotonic()) > 0:
+                delay = min(40, max(1, int(remaining*1000)))
+                if kernel.WaitForSingleObject(wt.HANDLE(self.process), delay) != 258:
+                    raise RuntimeError('TARGET_GONE')
+                self.window_retries += 1
+                windows = app_windows(self.pid)
+        if len(windows) != 1:
+            raise RuntimeError('AMBIGUOUS_WINDOW' if windows else 'TARGET_GONE')
+        return windows[0]
 
     @property
     def notifications(self):
@@ -196,7 +231,7 @@ class Target:
             n = dict(role=role, enabled=bool(el.CachedIsEnabled),
                      visible=False if el.CachedIsOffscreen else None, sensitive=bool(el.CachedIsPassword),
                      sources=['uia'], identity=('uia', tuple(rid)) if rid else None, children=[])
-            if rid:
+            if rid and self.events:
                 elements[n['identity']] = el
             if role == 'pane' and el.CachedNativeWindowHandle and not n['sensitive']:
                 # Some WinForms accessible roles are exposed as generic panes by UIA.
@@ -281,6 +316,9 @@ class Target:
         self.owned = owned
         self.previous, self.elements = geometry, elements
         self.traversal = dict(reads=50000-remaining, reused=0)
+        if self.window_retries:
+            self.traversal['windowRetries'] = self.window_retries
+            self.window_retries = 0
         return self.branches.install(roots, self.events and not issues and not owned), issues
 
     def capture(self):
