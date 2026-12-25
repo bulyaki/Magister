@@ -6,6 +6,42 @@
 
 ### Four competitors on four virtual CPUs
 
+**The opt-in foreground configuration passed 90/90 below 500 ms.** The same release at ordinary priority still missed ten times. All series used the [ARM64 dot-product OCR build](#optional-arm64-dot-products), ONNX Runtime 1.32.0, full-resolution OCR and the 512-pixel detector. The Debian 13 ARM64 guest on a shared M4 Pro had four vCPUs and 5 GiB of RAM. The X11 canvas measured 1200 × 720. Each batch kept four single-threaded factorial loops running through 30 fresh CLI processes, 100 forced refreshes and ten settled edits. Each cold response was 7,863 bytes with partial visual coverage. The timer included the launcher and shutdown. No resident model or cached frame served a cold request.
+
+| Launch settings | Below 500 ms | Cold p50 / p95 / maximum ms |
+| --- | ---: | ---: |
+| Ordinary priority | 80/90 | 352.83 / 626.94 / 772.78 |
+| Separate systemd user scope, CPUWeight 100 | 83/90 | 350.68 / 530.61 / 881.16 |
+| Nice −10 only | 88/90 | 179.96 / 359.66 / 598.00 |
+| Nice −10 and glibc allocation settings for snapshots | 90/90 | 168.72 / 233.23 / 289.44 |
+
+| Combined settings, consecutive batches | Cold p50 / p95 / max ms | ≥500 ms | Ordinary refresh p50 / p95 ms | Ordinary edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 170.52 / 232.87 / 233.23 | 0 | 18.05 / 28.02 | 158.19 / 167.72 |
+| 2 | 162.61 / 213.80 / 270.98 | 0 | 18.12 / 29.42 | 167.08 / 193.51 |
+| 3 | 169.78 / 240.32 / 289.44 | 0 | 11.50 / 19.86 | 175.56 / 384.12 |
+
+In 30 alternating pairs using the same release, all trees matched. The foreground launcher passed 30/30 at 172.63 / 240.12 / 249.94 ms against 29/30 at 284.25 / 392.24 / 627.15 ms for ordinary launch. Median CLI plus worker CPU time was 237.55 vs 242.85 ms. Most of the elapsed improvement came from scheduling. A foreground inspection gets a larger share of CPU time at the expense of competing tasks. The tests did not change the competitors' priority.
+
+The [host trace](#host-scheduling) recorded median VM execution of 3.76 cores during ordinary passes and 2.78 during misses with demand near four. The combined series received 3.83 cores and 96.6% of execution on performance cores. The slowest priority-only launch received just 1.65 cores. The sequential results cannot separate the effect of allocation settings from host availability. In a separate 30-pair trial at ordinary priority, the allocator settings reduced median minor faults from 20,715 to 19,444 but still missed once. A VM starved of CPU time can exceed the budget even at higher guest priority.
+
+The one-shot loader now reads and verifies the model concurrently with native bridge discovery. The Python fallback accepts the same verified bytes. A replacement after verification did not change the native detections or prevent fallback inference. Short, extended and altered models were rejected. All eight before/after snapshots across four fixtures matched d098b6b. In 30 ordinary-priority pairs, d098b6b missed ten times (405.71 / 781.04 / 1,049.66 ms) and the new loader missed four times (417.20 / 906.64 / 1,016.71 ms). The loader alone did not consistently improve latency. The first baseline batch after boot had nine misses and 273 major faults. The four 90-launch series had no major guest faults.
+
+#### Linux foreground launcher
+
+Use [scripts/linux-foreground.sh](../scripts/linux-foreground.sh) on a glibc Linux system where the operator has already permitted nice −10 for the test account. The measured VM gave only the temporary benchmark shell and its descendants an `RLIMIT_NICE` of 30. Magister ran as the ordinary desktop user. No persistent scheduling settings changed. From the checkout, configure the release binary, interpreter, models and optional OCR library as above and check the effective priority before benchmarking.
+
+```sh
+export MAGISTER_RELEASE_BIN="$PWD/target/release/magister"
+export MAGISTER_BIN="$PWD/scripts/linux-foreground.sh"
+/usr/bin/nice -n -10 python3 -c 'import os,sys; sys.exit(os.getuid() == 0 or os.nice(0) != -10)' &&
+  bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large
+```
+
+The launcher adjusts only `snapshot`. It allows glibc to reuse larger allocations until process exit with `MALLOC_MMAP_THRESHOLD_=33554432` and `MALLOC_TRIM_THRESHOLD_=134217728`. This can retain more memory. Other commands, including MCP, run unchanged. If the priority check fails, use the ordinary binary and report that configuration separately. GNU nice can warn and still execute at the original priority.
+
+#### Previous measurements at d098b6b
+
 **87/90 cold launches finished under 500 ms.** Pooled p50 was 334.76 ms, p95 496.73 ms and maximum 617.93 ms. The second batch missed at 523.63, 559.43 and 617.93 ms. Two of three batches met the target for every launch. No launch incurred a major guest page fault.
 
 Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` with the release inspector from 3172b1a, ONNX Runtime 1.32.0 and the [ARM64 dot-product library](#optional-arm64-dot-products). The Debian 13 ARM64 guest had 5 GiB RAM and four virtual CPUs on a shared M4 Pro host. Each batch used four single-threaded factorial loops throughout 30 fresh CLI processes, 100 forced MCP refreshes and ten settled edits. The X11 canvas was 1200 × 720 with full-resolution OCR and a 512-pixel CPU detector. Every cold process loaded its own models.
@@ -311,6 +347,28 @@ On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bu
 **28/28 exact caption matches, zero duplicate expected labels.** Mousepad matched 8/8 document lines and both Zenity layouts matched 3/3 labels at each scale. At `35317bd`, the two narrow headings were split into separate “Check” and “preview” nodes, giving 26/28 exact matches. The new grouping emits “Check preview” with both line nodes and their original boxes beneath it. These results exclude other window chrome. A prior diagnostic observed a dialog icon read as “@” and a split title. Whole-window precision remains unknown.
 
 The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
+
+### Repeated renderer loss in one session
+
+**All 95 renderer losses recovered across eight sessions.** All 190 loss and restoration transitions replayed exactly. The 510 subsequent edits retained all 66 current control identities and replayed without resync. Each test kept the same browser process, DevTools target, Magister session and revision history. Only the harness requested a crash and reload. Automatic reload by the application remains untested.
+
+| Desktop | Sessions | Recoveries | Loss observed ms | Reload to recovery ms | Edits | Notifications during edits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Debian ARM64 X11, AT-SPI polling | 2 | 25/25 | 46–304 | 77–387 | 150/150 | 0 |
+| macOS ARM64 AX | 3 | 35/35 | 250–656 | 72–164 | 180/180 | 180 |
+| Windows x64 UIA | 3 | 35/35 | 109–120 | 103–125 | 180/180 | 720 |
+
+Run these in separate disposable profiles. On headless Linux prefix each command with `bash scripts/x11-session.sh`. The extra GPU run was performed on Mac Metal and Windows D3D11 only. Both verified hardware WebGL after each reload.
+
+```sh
+python scripts/browser.py --launch --navigate --renderer-loss 10 --edits 3
+python scripts/browser.py --launch --navigate --renderer-loss 15 --edits 8
+python scripts/browser.py --gpu --renderer-loss 10 --edits 3
+```
+
+Each loss must remove every retired control ID and return `UNKNOWN_NODE` for a stale subtree. Each reload must recover all labels with fresh IDs. The 15-cycle sessions retired 990 IDs each. After 120 edits the original revision 2 was outside the 64-delta history. A request from that revision correctly required resync to revision 161 on Linux and 167 on Mac and Windows. The resulting snapshot matched the last edited tree on each desktop.
+
+One additional Mac launch returned `NATIVE_UNAVAILABLE` before a session opened. Registration took 5,830 ms, beyond the five-second age check for the initial AX window retry. The ordinary launch and subsequent repeated-loss sessions passed. This startup failure is separate from recovery once a session is open.
 
 ### Chromium renderer loss and recovery
 

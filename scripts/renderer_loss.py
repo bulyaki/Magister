@@ -110,11 +110,15 @@ class DevTools:
             if event and msg.get('method') == event:
                 return msg.get('params', {})
 
-    def lose(self, page):
+    def attach(self, page):
+        # Retain this one target session across reloads. Never select another
+        # page if the target exits instead of recovering.
         targets = self.call('Target.getTargets')['targetInfos']
         target, = [t['targetId'] for t in targets if t['type'] == 'page' and t['url'] == page]
         self.session = self.call('Target.attachToTarget', targetId=target, flatten=True)['sessionId']
         self.call('Inspector.enable')
+
+    def lose(self):
         self.call('Page.crash', event='Inspector.targetCrashed')
 
     def reload(self):

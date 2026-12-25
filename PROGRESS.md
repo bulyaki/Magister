@@ -4,6 +4,14 @@
 
 ## Current milestone
 
+**The optional Linux foreground configuration finished 90/90 cold inspections below 500 ms.** On the four-vCPU ARM64 guest under four CPU competitors, p50 was 168.72 ms, p95 233.23 ms and the maximum 289.44 ms. The [foreground launcher](docs/Benchmarks.md#linux-foreground-launcher) ran an additional 30/30 below budget in alternating trials and matched every ordinary result tree. It uses a higher scheduling priority and retains large allocations in the disposable process. It requires permission for nice −10. Ordinary launches with the same optional OCR library passed 80/90. The shared host delivered more CPU during the foreground series. The ordinary launch target and a guarantee under host starvation remain open.
+
+The one-shot detector starts reading the model before importing its native bridge. Both the native and Python fallback paths consumed the original verified bytes even when the file was replaced. Three malformed models were rejected and all eight live fixture snapshots matched d098b6b.
+
+**All 95 repeated Chromium losses recovered within eight long-lived sessions.** All 190 transitions and 510 edits replayed exactly. Each desktop also recovered from an expired revision after 15 crashes and 120 edits in a single session. The [session results](docs/Benchmarks.md#repeated-renderer-loss-in-one-session) include a separate Mac launch failure before inspection started. Reloads were explicit. Linux used X11 and AT-SPI polling.
+
+### Previous milestone at d098b6b
+
 **87 of 90 cold Linux inspections finished below 500 ms.** With four competitors on four virtual CPUs, pooled p50 was 334.76 ms, p95 496.73 ms and maximum 617.93 ms. All three misses occurred in the middle batch. The [optional ARM64 dot-product build](docs/Benchmarks.md#optional-arm64-dot-products) cut median recognition CPU time by 20.7% and retained the same accuracy scores. In a separate alternating comparison it missed four times against one for the unpatched library. Keep the default unchanged. Consistent sub-500 ms inspection remains open.
 
 **The host scheduled less CPU time for the guest during misses.** Across [90 matched intervals](docs/Benchmarks.md#host-scheduling), median VM execution fell from 3.69 to 3.31 cores while demand stayed near four. The performance-core share fell from 93.8% to 82.8%. The benchmark now logs guest CPU pressure and UTC start times alongside monotonic durations. No host scheduling settings changed.
@@ -231,7 +239,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 ## Next implementation steps
 
 1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Reduce cold CPU demand further and repeat the paired measurements on dedicated Linux hardware when available. Keep full-frame recognition and all misses in the results. Measure first installation and concurrent clients. Test repeated renderer loss within one long-lived session and recovery initiated by the application. Test additional fonts, textured controls and writing systems. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+2. Reduce cold CPU demand at ordinary priority and repeat the paired measurements on dedicated Linux hardware when available. Keep full-frame recognition and all misses in the results. Measure first installation and concurrent clients. Check the Mac first-window retry after slow registration and renderer recovery initiated by the application. Test additional fonts, textured controls and writing systems. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

@@ -5,7 +5,8 @@
 after open so the initial accessibility tree cannot already have the buttons.
 --edits N renames the same button N times and moves it between edits.
 --runs N repeats the complete start/edit/close cycle with fresh profiles.
---renderer-loss crashes and reloads only the disposable page before edits.
+--renderer-loss [N] crashes and reloads only the disposable page N times
+in the same inspection session, running --edits after each reload.
 """
 import argparse
 import json
@@ -121,32 +122,57 @@ def inspect(browser, base, started, ready, pipe):
         assert found == len(labels), 'Renderer controls incomplete after startup'
         if launch:
             assert browser.poll() is None and renderer(browser.pid), 'no separate renderer'
+        first_rev = before['rev']
+        retired = set()
+        live = labels.copy()
+        replayed = notifications = 0
         if pipe:
-            page = (base/'index.html').as_uri()+('#gpu' if gpu else '')
-            before = verify_loss(c, sid, browser, pipe, page, before, labels, count)
-        nodes, _ = replay.index(before)
-        print('Browser with renderer', sys.platform, len(nodes), 'nodes', before['issues'], flush=True)
-        assert not before['capabilities']['capture']
-        if gpu:
-            names = [n.get('name','') or '' for n in nodes.values() if n['role'] == 'button']
-            devices = [name[4:] for name in names if name.startswith('GPU ')]
-            assert len(devices) == 1, 'no renderer label'
-            device = devices[0].lower()
-            print('WebGL renderer', devices[0], flush=True)
-            if any(k in device for k in ('swiftshader', 'llvmpipe', 'softpipe', 'software',
-                                         'basic render', 'warp', 'virgl', 'lavapipe')):
-                raise RuntimeError('Software or virtual WebGL renderer: '+device)
-            if sys.platform == 'linux':
-                linux_gpu(device)
-            else:
-                assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
-        verify_edits(c, sid, source, labels, before, base)
+            pipe.attach((base/'index.html').as_uri()+('#gpu' if gpu else ''))
+        for generation in range(1, (args.renderer_loss or 1)+1):
+            if pipe:
+                before = verify_loss(c, sid, browser, pipe, before, live, count, retired, generation)
+                # Reload restores the original captions, including the edited button.
+                live = labels.copy()
+            nodes, _ = replay.index(before)
+            print('Browser with renderer', sys.platform, len(nodes), 'nodes', before['issues'], flush=True)
+            assert not before['capabilities']['capture']
+            if gpu:
+                check_gpu(nodes)
+            before, applied, events = verify_edits(c, sid, source, live, before, base, retired)
+            replayed += applied
+            notifications += events
+        if pipe and before['rev'] - first_rev > 64:
+            # A client lagging behind the 64-delta history cannot replay
+            # only the surviving tail. It must receive a current resync.
+            stale = c.call('changes', session=sid, cached=True, **{'from': first_rev})
+            assert stale['kind'] == 'resync' and stale['rev'] == before['rev']
+            assert c.call('snapshot', session=sid) == before
+            print('Expired revision resync', first_rev, 'to', stale['rev'], flush=True)
+        total = edits * (args.renderer_loss or 1)
+        print('Chromium session', json.dumps(dict(edits=total, replayed=replayed, resync=total-replayed,
+              notifications=notifications, stable=len(labels), losses=args.renderer_loss,
+              retired=len(retired), finalRev=before['rev'])), flush=True)
         c.call('close', session=sid)
     finally:
         c.stop()
 
 
-def verify_loss(c, sid, browser, pipe, page, before, labels, count):
+def check_gpu(nodes):
+    names = [n.get('name','') or '' for n in nodes.values() if n['role'] == 'button']
+    devices = [name[4:] for name in names if name.startswith('GPU ')]
+    assert len(devices) == 1, 'no renderer label'
+    device = devices[0].lower()
+    print('WebGL renderer', devices[0], flush=True)
+    if any(k in device for k in ('swiftshader', 'llvmpipe', 'softpipe', 'software',
+                                 'basic render', 'warp', 'virgl', 'lavapipe')):
+        raise RuntimeError('Software or virtual WebGL renderer: '+device)
+    if sys.platform == 'linux':
+        linux_gpu(device)
+    else:
+        assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
+
+
+def verify_loss(c, sid, browser, pipe, before, labels, count, retired, generation):
     def controls(tree):
         nodes, _ = replay.index(tree)
         return {key for key, n in nodes.items() if n.get('name') in labels and n['role'] == 'button'}
@@ -156,7 +182,8 @@ def verify_loss(c, sid, browser, pipe, page, before, labels, count):
         while True:
             assert browser.poll() is None, 'browser exited during renderer test'
             tree = c.call('snapshot', session=sid, refresh=True)
-            if count(tree) == expected and tree['rev'] > previous['rev']:
+            if count(tree) == expected and tree['rev'] > previous['rev'] and (
+                    expected or not controls(tree)):
                 break
             if time.monotonic() >= deadline:
                 raise TimeoutError(f'expected {expected} controls, got {count(tree)}')
@@ -172,24 +199,27 @@ def verify_loss(c, sid, browser, pipe, page, before, labels, count):
 
     old = controls(before)
     assert len(old) == len(labels)
+    assert old.isdisjoint(retired), 'retired IDs were recycled'
+    retired.update(old)
     started = time.monotonic()
-    pipe.lose(page)
+    pipe.lose()
     lost, removal = transition(before, 0)
-    assert not controls(lost) and old.isdisjoint(replay.index(lost)[0])
+    assert retired.isdisjoint(replay.index(lost)[0])
     stale = c.request('tools/call', dict(name='magister_snapshot',
                       arguments=dict(session=sid, subtree=next(iter(old)))))
     assert stale.get('isError') and stale['structuredContent']['error'] == 'UNKNOWN_NODE', stale
     detected = time.monotonic()
     pipe.reload()
     recovered, restoration = transition(lost, len(labels))
-    assert old.isdisjoint(replay.index(recovered)[0]), 'retired IDs were recycled'
-    print('Renderer recovery', json.dumps(dict(lostMs=round(1000*(detected-started)),
+    assert retired.isdisjoint(replay.index(recovered)[0]), 'retired IDs were recycled'
+    print('Renderer recovery', json.dumps(dict(cycle=generation, beforeRev=before['rev'],
+          lostRev=lost['rev'], restoredRev=recovered['rev'], lostMs=round(1000*(detected-started)),
           recoveryMs=round(1000*(time.monotonic()-detected)), removal=removal,
           restoration=restoration, retired=len(old), restored=count(recovered))), flush=True)
     return recovered
 
 
-def verify_edits(c, sid, source, labels, before, base):
+def verify_edits(c, sid, source, labels, before, base, retired):
     previous = labels[1]
     replayed = 0
     initial = notifications = c.call('status', session=sid)['notifications']
@@ -216,6 +246,7 @@ def verify_edits(c, sid, source, labels, before, base):
             assert first[previous]['box'] != updated['box'], f'stale bounds on edit {step}'
         assert not locate(after, previous) and not locate(after, 'Hidden control')
         assert not after['capabilities']['capture'] and after['rev'] > before['rev']
+        assert retired.isdisjoint(replay.index(after)[0]), 'retired ID returned during edit'
         assert c.call('snapshot', session=sid, subtree=updated['id'])['root'] == updated
         if delta['kind'] == 'changes':
             result = before
@@ -224,11 +255,12 @@ def verify_edits(c, sid, source, labels, before, base):
             assert result == after
             replayed += 1
         else:
-            assert delta['kind'] == 'resync'
+            assert delta['kind'] == 'resync' and delta['rev'] == after['rev']
         print(source, 'renderer edit', delta['kind'], 'stable button and sibling', flush=True)
         before, previous, labels[1], notifications = after, name, name, current
-    print('Chromium session', json.dumps(dict(edits=edits, replayed=replayed, resync=edits-replayed,
-          notifications=notifications-initial, stable=len(labels))), flush=True)
+        # A replacement renderer starts polling at step one again.
+        (base/f'ready{step}.svg').unlink()
+    return before, replayed, notifications-initial
 
 
 def signal(path):
@@ -334,8 +366,9 @@ def run():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('gpu', 'launch', 'early', 'navigate', 'renderer-loss'):
+    for flag in ('gpu', 'launch', 'early', 'navigate'):
         parser.add_argument('--'+flag, action='store_true')
+    parser.add_argument('--renderer-loss', type=positive, nargs='?', const=1, default=0)
     parser.add_argument('--edits', type=positive, default=1)
     parser.add_argument('--runs', type=positive, default=1)
     args = parser.parse_args()
