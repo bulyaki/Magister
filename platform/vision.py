@@ -491,6 +491,19 @@ class Engine:
                 else:
                     # Never discard words or substitute unrelated nearby text.
                     original = rows[i]['name']
+                    # A bottom edge can look like a standalone underscore.
+                    # Require a closing border and a blank margin beyond the
+                    # reread glyphs, including the area below their baseline.
+                    if (len(parts) == 1 and original.endswith('|') and original.rstrip('| ').endswith(' _')
+                            and rows[i]['confidence'] < .75 and parts[0]['confidence'] >= .9
+                            and not parts[0]['name'].endswith('_')):
+                        left, _, width, _ = parts[0]['box']
+                        right = x+w-pad
+                        if right-left-width >= h/3:
+                            margin = image.crop((left+width, y+pad, right, y+h-1)).convert('L')
+                            low, high = margin.getextrema()
+                            if high-low <= 20:
+                                original = original.rstrip('| ')[:-2]
                     # Some sparse reads turn each leading border into a
                     # standalone "!". Require the entire repeated pattern,
                     # including the closing bar, before ignoring those marks.
@@ -598,9 +611,10 @@ class Engine:
         if not rows:
             rows = self.text(raster.convert('L').point(lambda v: v if v < 190 else 255))
         if adaptive:
-            # Sparse OCR can misread bars and icon strokes as short words.
-            # Avoid promoting low-confidence lines to live controls.
-            rows = [row for row in rows if row['confidence'] >= .5 and not bar_graph(raster, row)]
+            # Borders can lower a whole line's score. Retain such readings
+            # only as hints for corroboration inside a detected toolbar.
+            rows = [row for row in rows if (row['confidence'] >= .5 or '|' in row['name'])
+                    and not bar_graph(raster, row)]
         rows = [row for row in rows if not decoration(raster, row)]
         if raster is not image:
             for row in rows:
@@ -609,7 +623,7 @@ class Engine:
                 row['box'] = [round(x*sx), round(y*sy), round((x+w)*sx)-round(x*sx),
                               round((y+h)*sy)-round(y*sy)]
         read = time.perf_counter()
-        simple = flat_panels(image, rows) if adaptive else None
+        simple = flat_panels(image, [r for r in rows if r['confidence'] >= .5]) if adaptive else None
         if future:
             # Join before returning even if the segmentation was sufficient.
             boxes, detection = future.result()
@@ -664,6 +678,9 @@ class Engine:
             began = time.perf_counter()
             rows = self.split_toolbar(image, boxes, rows)
             recovery += time.perf_counter()-began
+        if adaptive:
+            # Only corroborated crops can replace a weak page reading.
+            rows = [row for row in rows if row['confidence'] >= .5]
         rows = group_lines(image, rows, boxes, reread)
         for row in rows:
             b = row['box']

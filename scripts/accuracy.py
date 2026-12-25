@@ -334,8 +334,7 @@ def main():
     if args.bridge:
         base = Path(find_spec('onnxruntime').origin).parent/'capi'
         filename = 'libonnxruntime.1.32.0.dylib' if sys.platform == 'darwin' else 'libonnxruntime.so.1.32.0'
-        model = model_loader.verified('nano.onnx', model_loader.NANO)
-        session = native_detector.Detector((args.bridge.resolve(), base/filename), model)
+        session = native_detector.Detector((args.bridge.resolve(), base/filename), model_loader.detector_bytes)
     else:
         session = model_loader.detector()
     if session is None:
@@ -352,10 +351,7 @@ def main():
                   results={edge: evaluate(session, edge) for edge in (512, 640)})
     print(json.dumps(report, indent=2))
     for scene, score in report['toolbarOCR']['scenes'].items():
-        if scene.endswith('_blank'):
-            assert score['fp'] == 0, (scene, score)
-        else:
-            assert score['recall'] >= .9 and score['precision'] >= .9, (scene, score)
+        assert score['fn'] == score['fp'] == 0, (scene, score)
     for scale, score in report['multilineOCR'].items():
         assert score['matched'] == 2 and score['separate'] == 2 and not score['acrossRule'], (scale, score)
     # Allow one font-dependent miss across both scales and both themes.

@@ -38,7 +38,7 @@ def load_linux_ocr():
 
 
 class OneShotTasks:
-    # A disposable process runs at most three jobs, each joined once.
+    # A disposable process runs at most four jobs, each joined once.
     # Start both model loads without importing the reusable executor.
     @staticmethod
     def submit(fn):
@@ -62,9 +62,9 @@ class OneShotTasks:
         return task
 
 
-def load_detector():
+def load_detector(tasks=None):
     from model_loader import detector
-    return detector()
+    return detector(tasks)
 
 
 def platform_api():
@@ -199,13 +199,14 @@ class Session:
                 # receives pixels, native handles or access to the other model.
                 if single_linux:
                     pool = OneShotTasks()
+                    detection = pool.submit(lambda: load_detector(pool))
+                    self.loading = (pool.submit(load_linux_ocr), detection, pool)
                 else:
                     from concurrent.futures import ThreadPoolExecutor
                     foreground = sys.platform == 'darwin' and request.get('oneShot')
                     pool = ThreadPoolExecutor(max_workers=2,
                                               initializer=foreground_inference if foreground else None)
-                self.loading = (pool.submit(load_linux_ocr if single_linux else load_ocr),
-                                pool.submit(load_detector), pool)
+                    self.loading = (pool.submit(load_ocr), pool.submit(load_detector), pool)
             if not self.target:
                 api = platform_api()
                 if sys.platform == 'linux' and request.get('oneShot'):

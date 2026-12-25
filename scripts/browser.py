@@ -3,7 +3,10 @@
 --launch opens at process registration, before waiting for a renderer.
 --early probes the first renderer. --navigate deliberately changes documents
 after open so the initial accessibility tree cannot already have the buttons.
+--edits N renames the same button N times and moves it between edits.
+--runs N repeats the complete start/edit/close cycle with fresh profiles.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -15,10 +18,11 @@ from client import Client
 from exercise import locate, replay
 from verify_live import check_controls
 
-gpu = '--gpu' in sys.argv
-navigate = '--navigate' in sys.argv
-launch = '--launch' in sys.argv
-early = launch or '--early' in sys.argv or (navigate and sys.platform == 'linux')
+def positive(value):
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError('expected a positive count')
+    return count
 
 
 def renderer(pid):
@@ -130,38 +134,52 @@ def inspect(browser, base, started, ready):
                 linux_gpu(device)
             else:
                 assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
-        assert not locate(before, 'Package ready') and not locate(before, 'Hidden control')
-        if sys.platform == 'win32':
-            notifications = c.call('status', session=sid)['notifications']
-        signal(base/'ready.svg')
+        verify_edits(c, sid, source, labels, before, base)
+        c.call('close', session=sid)
+    finally:
+        c.stop()
+
+
+def verify_edits(c, sid, source, labels, before, base):
+    previous = labels[1]
+    replayed = 0
+    initial = notifications = c.call('status', session=sid)['notifications']
+    for step in range(1, edits+1):
+        name = 'Package ready' if step == 1 else f'Package {step}'
+        assert not locate(before, name) and not locate(before, 'Hidden control')
+        signal(base/f'ready{step}.svg')
         for _ in range(16):
             time.sleep(.25)
             delta = c.call('changes', session=sid, **{'from': before['rev']})
             after = c.call('snapshot', session=sid)
-            if locate(after, 'Package ready'):
-                break
-        if sys.platform == 'win32':
             current = c.call('status', session=sid)['notifications']
+            if locate(after, name) and (source != 'uia' or current > notifications):
+                break
+        if source == 'uia':
             print('UIA notifications before and after edit', notifications, current, flush=True)
-            assert current > notifications, 'Chromium edit had no UIA notification'
+            assert current > notifications, f'Chromium edit {step} had no UIA notification'
         first, last = check_controls('Chromium WebGL' if gpu else 'Chromium', source, before, after,
-                                     dict.fromkeys(labels, 'button'), {'Prepare package': 'Package ready'})
+                                     dict.fromkeys(labels, 'button'), {previous: name})
         for controls in (first, last):
-            assert controls['Keep selection'].get('box') and controls['Prepare package'].get('box')
-        updated = last['Prepare package']
-        assert not locate(after, 'Prepare package') and not locate(after, 'Hidden control')
+            assert controls['Keep selection'].get('box') and controls[previous].get('box')
+        updated = last[previous]
+        if step > 1:
+            assert first[previous]['box'] != updated['box'], f'stale bounds on edit {step}'
+        assert not locate(after, previous) and not locate(after, 'Hidden control')
+        assert not after['capabilities']['capture'] and after['rev'] > before['rev']
         assert c.call('snapshot', session=sid, subtree=updated['id'])['root'] == updated
         if delta['kind'] == 'changes':
             result = before
             for d in delta['deltas']:
                 result = replay.apply(result, d)
             assert result == after
+            replayed += 1
         else:
-            assert delta['kind'] == 'resync' and after['rev'] > before['rev']
+            assert delta['kind'] == 'resync'
         print(source, 'renderer edit', delta['kind'], 'stable button and sibling', flush=True)
-        c.call('close', session=sid)
-    finally:
-        c.stop()
+        before, previous, labels[1], notifications = after, name, name, current
+    print('Chromium session', json.dumps(dict(edits=edits, replayed=replayed, resync=edits-replayed,
+          notifications=notifications-initial, stable=len(labels))), flush=True)
 
 
 def signal(path):
@@ -208,13 +226,24 @@ def run():
           };
           if (!draw(false)) throw Error('initial WebGL read failed');
         }
-        const probe = new Image();
-        probe.onload = () => {
-          clearInterval(timer);
-          if (draw(true)) document.getElementById('target').textContent='Package ready';
-        };
-        const timer=setInterval(()=>probe.src='ready.svg?'+Date.now(),200);
-        </script>""")
+        function waitForEdit(step) {
+          const probe = new Image();
+          const check = () => probe.src='ready'+step+'.svg?'+Date.now();
+          probe.onerror = () => setTimeout(check, 100);
+          probe.onload = () => {
+            if (!draw(step % 2 === 1)) throw Error('WebGL read failed');
+            const target = document.getElementById('target');
+            if (step > 1) {
+              target.style.position = 'relative';
+              target.style.left = step % 2 ? '0px' : '5px';
+            }
+            target.textContent = step === 1 ? 'Package ready' : 'Package '+step;
+            if (step < EDIT_COUNT) waitForEdit(step+1);
+          };
+          check();
+        }
+        waitForEdit(1);
+        </script>""".replace('EDIT_COUNT', str(edits)))
         if navigate:
             page = base/'start.html'
             page.write_text("""<!doctype html><title>Starting</title><p>Loading</p><script>
@@ -265,4 +294,14 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ('gpu', 'launch', 'early', 'navigate'):
+        parser.add_argument('--'+flag, action='store_true')
+    parser.add_argument('--edits', type=positive, default=1)
+    parser.add_argument('--runs', type=positive, default=1)
+    args = parser.parse_args()
+    gpu, navigate, launch, edits = args.gpu, args.navigate, args.launch, args.edits
+    early = launch or args.early or (navigate and sys.platform == 'linux')
+    for cycle in range(1, args.runs+1):
+        print('Chromium launch', cycle, 'of', args.runs, flush=True)
+        run()

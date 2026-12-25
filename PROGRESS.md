@@ -4,6 +4,16 @@
 
 ## Current milestone
 
+**Linux cold inspection still exceeds 500 ms under severe contention.** The three consecutive batches on four virtual CPUs with four competitors and LSTM-only OCR passed 72/90, down from 89/90 in the previous session. Pooled p50 was 353.10 ms, p95 863.58 ms and maximum 1,460.15 ms. Matched trials against eac3d59 had fewer misses with both OCR packages but inconsistent worst-case latency. The [full comparison](docs/Benchmarks.md#four-competitors-on-four-virtual-cpus) includes the drop in competing workload throughput during misses. The native detector now consumes the exact verified bytes. Linux overlaps verification with runtime loading and starts the detector earlier. No cached service, lower resolution or relaxed output check was used.
+
+**Toolbar OCR now matches 84/84 with zero extras** in all six tested configurations, including the Debian package. The [dark toolbar fix](docs/Benchmarks.md#crowded-toolbar-captions) keeps low-confidence border readings only as hints for a second, corroborated crop. Four blank scenes stayed empty. Other measured accuracy scores held, including 16/16 two-column captions. Mousepad and Zenity matched all 34 seeded labels on Linux.
+
+**Chromium replayed 425/425 edits across 24 sessions** with all 66 control identities stable, no full resyncs and no worker startup recovery. The [stability checks](docs/Benchmarks.md#repeated-chromium-edits) cover 100 consecutive edits on each desktop, launch-time navigation and repeated Metal and D3D11 rendering. Linux Chromium still polls.
+
+Rust 1.94 release builds passed 6/6 contracts on Debian ARM64, 6/6 on macOS ARM64 and 5/5 on Windows x64. Large and complex canvas checks, PNG/JPEG import and MCP smoke tests passed on each. No physical Linux GPU or fresh interactive Wayland grant was available.
+
+### Previous milestone at eac3d59
+
 **Linux cold inspection reached 89/90 below 500 ms with the optional OCR library.** On the four-vCPU Debian ARM64 guest with four competing processes, the final three batches had p50 297.55 ms, p95 422.27 ms and maximum 584.87 ms. All three met the p95 target. One individual miss and slower alternating trials leave the strict target open. The disposable worker starts both models directly. The operator can [select an LSTM-only Tesseract 5.5.4 build](docs/Benchmarks.md#building-the-optional-linux-ocr-library) with `MAGISTER_TESSERACT_LIBRARY`. The installed wheel remains the default. The [full results](docs/Benchmarks.md#four-competitors-on-four-virtual-cpus) include the intermediate regressions and separate paired trials.
 
 **Windows Chromium now uses UIA notifications again.** The provider was freeing data that belonged to the property-change event sender. A controlled callback test demonstrated the ownership error for both strings and arrays. Eight immediate launches, six with document replacement, passed with notifications after the fix and a single bounded retry for a separate transient UIA read error. See [isolation and verification](docs/Benchmarks.md#windows-chromium-notification-ownership). Linux Chromium retains its AT-SPI polling workaround.
@@ -213,7 +223,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 ## Next implementation steps
 
 1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Investigate cold misses under four competitors with matched host-load traces, including detection, recognition and scheduler delays. Compare both OCR builds on dedicated Linux hardware when available. Keep full-frame recognition. Measure first installation and concurrent clients. Run longer Chromium sessions for delayed UIA events, Linux polling overhead and stale identities. Resolve the remaining Linux toolbar miss and test other fonts, textured controls and writing systems. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+2. Correlate host scheduling and guest CPU throughput during cold misses. Compare both OCR builds on dedicated Linux hardware when available. Keep full-frame recognition and all misses in the results. Measure first installation and concurrent clients. Extend Chromium checks to long-lived sessions, renderer loss and recovery. Test additional fonts, textured controls and writing systems. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

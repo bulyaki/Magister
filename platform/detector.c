@@ -20,7 +20,7 @@ void detector_free(Detector *d) {
     free(d);
 }
 
-Detector *detector_new(const OrtApiBase *base, const char *path, int threads) {
+Detector *detector_from_bytes(const OrtApiBase *base, const void *model, size_t length, int threads) {
     const OrtApi *api = base->GetApi(ORT_API_VERSION);
     if (!api) return NULL;
     Detector *d = calloc(1, sizeof(*d));
@@ -34,7 +34,7 @@ Detector *detector_new(const OrtApiBase *base, const char *path, int threads) {
     TRY(api->SetIntraOpNumThreads(opts, threads));
     TRY(api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0"));
     TRY(api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &d->memory));
-    TRY(api->CreateSession(d->env, path, opts, &d->session));
+    TRY(api->CreateSessionFromArray(d->env, model, length, opts, &d->session));
 cleanup:
     if (opts) api->ReleaseSessionOptions(opts);
     if (status) {

@@ -6,6 +6,31 @@
 
 ### Four competitors on four virtual CPUs
 
+**The current build missed the 500 ms goal.** With the optional LSTM-only library, 72/90 cold inspections finished below 500 ms. Pooled p50 was 353.10 ms, p95 was 863.58 ms and maximum was 1,460.15 ms. The previous milestone recorded 89/90 below budget. Conditions varied even within a batch. The first 24 inspections of batch one passed and the last six missed. There were no major guest page faults in these three batches. The slowest launch consumed 917.74 ms of user CPU and 423.56 ms of system CPU across the CLI and its worker.
+
+Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` with the release binary, pinned vision environment and [optional Tesseract build](#building-the-optional-linux-ocr-library). These are three consecutive batches on a shared Debian 13 ARM64 VM with four vCPUs and 5 GiB RAM. Each batch includes 30 new CLI processes, 100 forced refreshes and ten edits under four single-threaded factorial loops. The 1200 × 720 X11 fixture, full-resolution OCR, 512-pixel CPU detector, partial coverage and output checks are unchanged.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 303.78 / 885.06 / 1,011.07 | 6 | 23.86 / 38.00 | 282.22 / 415.11 |
+| 2 | 395.37 / 553.98 / 701.30 | 7 | 19.50 / 34.09 | 166.85 / 191.88 |
+| 3 | 310.47 / 1,348.94 / 1,460.15 | 5 | 13.32 / 30.75 | 227.78 / 291.03 |
+
+In 20 instrumented baseline launches, the median detector completion time was 261.93 ms after provider start and recognition finished at 233.27 ms. The Linux one-shot worker now starts detector loading first and overlaps model verification with mapping the runtime outside Python's interpreter lock. The native bridge initializes directly from the verified 13,455,093 bytes. This temporarily holds a model-sized Python buffer but avoids reopening the model. Tests rejected short, extended and altered inputs, retained geometry fallback when absent and returned the same 24 boxes after replacing the file between verification and session creation. All eight live before/after snapshots matched eac3d59.
+
+The first eac3d59 batch after boot passed 20/30, with p50 / p95 / maximum of 440.96 / 585.91 / 636.30 ms. The comparisons below alternated launch order over 30 pairs per row. Each pair required equal trees. The intermediate build used the verified buffer before the runtime loading change.
+
+| Experiment | eac3d59 p50 / p95 / max ms | New p50 / p95 / max ms | Misses old → new |
+| --- | ---: | ---: | ---: |
+| Intermediate, LSTM-only | 399.19 / 905.06 / 956.56 | 420.40 / 686.10 / 867.36 | 6 → 6 |
+| Final, LSTM-only | 412.44 / 1,421.01 / 1,705.75 | 417.25 / 840.04 / 922.05 | 12 → 10 |
+| Final, default pinned wheel | 404.46 / 1,156.48 / 1,222.43 | 379.32 / 732.45 / 1,392.16 | 10 → 9 |
+| Final, LSTM-only with competitor counters | 387.68 / 863.79 / 957.01 | 410.65 / 1,135.55 / 1,397.08 | 8 → 6 |
+
+In the last diagnostic only, each competing process recorded its completed factorials in its own shared counter. Across both builds, median combined throughput was 3,327 operations/s during the 46 passing inspections and 2,492 during the 14 misses. Wall time and competitor throughput had Pearson correlation −0.82. This is consistent with shared resource pressure. It cannot identify a particular host cause or establish that all delays are external. The paired tests show fewer misses but no consistent tail improvement. No timing failures were filtered or retried.
+
+#### Previous measurements at eac3d59
+
 **89/90 fresh inspections finished below 500 ms with the optional LSTM-only build.** Pooled p50 was 297.55 ms and p95 was 422.27 ms. The one miss took 584.87 ms with 400.56 ms user CPU, 102.37 ms system CPU and 84 involuntary switches across the CLI and worker. No guest major faults occurred in these three batches. Every batch met the p95 goal. The per-launch goal remains open.
 
 Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` after [configuring the library](#building-the-optional-linux-ocr-library). Debian 13 ARM64, four virtual CPUs and four competing factorial loops, X11, 1200 × 720 StudioDemo, full-resolution OCR and the 512-pixel CPU detector. Each batch measured 30 cold starts, 100 forced MCP refreshes and ten settled edits. CLI and MCP payloads remained 7,863 and 17,267 bytes. The visual tree still has partial coverage.
@@ -177,6 +202,12 @@ All runs used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5
 
 ### Crowded toolbar captions
 
+**All six tested configurations now read 84/84 captions with zero extras.** The four unlabelled toolbar scenes also produced zero readings. The runs covered Arial on Windows x64 and both detector paths on macOS ARM64, plus DejaVu Sans on Debian ARM64 with the pinned wheel, optional LSTM-only library and distribution Tesseract 5.5.0. All other accuracy report sections were unchanged for the matching configurations.
+
+The missing caption was “Open file” on the dark 1× toolbar. The pinned reader assigned the page line a score of 0.461 after reading parts of the border as text. It now remains available as a hint for a separate high-confidence crop. The live threshold stays at 0.5 and a weak hint cannot label a control on its own. Debian's package also read a trailing underscore at the lower border. Removing that artifact requires a weak page reading, a closing border, a strong crop and a visibly blank margin. Checks preserved a genuine underline and an internal underscore, and suppressed a contradictory low-confidence reading. The accuracy script now requires zero missed captions and zero extras on each toolbar scene.
+
+#### Previous toolbar measurements at eac3d59
+
 The new scenes in `scripts/accuracy.py` draw 21 actions on three shaded toolbars. They include repeated labels, short gaps, mixed type sizes, light and dark themes, and 1× and 2× rendering. Four matching blank images expose spurious detections. Scoring requires exact text with a predicted centre inside the correct control. A repeated word on another button earns no credit. These are synthetic controls with a 640-pixel detector input.
 
 If a sparse page read includes a border and spans multiple detected controls, Magister tries up to twelve single-line crops. It checks that the readings agree with the original text before replacing a row and restores sparse page mode afterwards. On Debian, one merged line began each caption with a standalone exclamation mark and ended with a vertical bar. The recovery checks that entire repeated pattern against the separate readings so punctuation inside a caption is retained.
@@ -230,6 +261,20 @@ On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bu
 **28/28 exact caption matches, zero duplicate expected labels.** Mousepad matched 8/8 document lines and both Zenity layouts matched 3/3 labels at each scale. At `35317bd`, the two narrow headings were split into separate “Check” and “preview” nodes, giving 26/28 exact matches. The new grouping emits “Check preview” with both line nodes and their original boxes beneath it. These results exclude other window chrome. A prior diagnostic observed a dialog icon read as “@” and a split title. Whole-window precision remains unknown.
 
 The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
+
+### Repeated Chromium edits
+
+The test renames one button at a time and moves it on subsequent edits. Each transition checks the 66 button identities, changed bounds, hidden control exclusion, the updated subtree and replay against the resulting snapshot. Windows also requires a UIA notification for every edit. These are controlled local pages in isolated browser profiles. The test uses no synthetic keyboard or pointer input.
+
+| Platform | Fresh profiles | Replayed edits | Provider notifications | Full resyncs |
+| --- | ---: | ---: | ---: | ---: |
+| Windows x64 UIA | 15 | 165/165 | 669 | 0 |
+| macOS ARM64 AX | 5 | 136/136 | 136 | 0 |
+| Debian ARM64 AT-SPI | 4 | 124/124 | 0 (polling) | 0 |
+
+All 24 sessions reached 66 controls without worker startup recovery. On each desktop, `python scripts/browser.py --launch --navigate --edits 100` exercised document replacement and 100 consecutive edits. The Mac and Linux runs also used `--launch --navigate --edits 8 --runs 3`. Windows used `--launch --navigate --edits 4 --runs 10`. The Mac Metal and Windows D3D11 runs used `--gpu --edits 12`. Linux ran under Xvfb with `bash scripts/x11-session.sh`.
+
+The unchanged native providers were exercised across two builds. The three shorter Mac and Linux navigation cycles and the first 12 Windows sessions used eac3d59 with the new test script. The rebuilt binaries completed the Mac and Linux 100-edit sessions, Mac GPU session and three additional Windows sessions (one GPU edit, four launch edits and eight launch-with-navigation edits). This verifies repeated changes and profile replacement over minutes. It does not establish durability over hours or recovery after a deliberate renderer crash.
 
 ### Linux Chromium startup recovery
 

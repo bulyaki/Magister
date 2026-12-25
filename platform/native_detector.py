@@ -20,15 +20,19 @@ def available():
 
 
 class Detector:
-    def __init__(self, paths, model):
+    def __init__(self, paths, load_model):
         bridge, runtime = paths
-        self.runtime = ct.CDLL(str(runtime))
+        if sys.platform == 'linux':
+            from model_loader import linux_library
+            self.runtime = linux_library(str(runtime))
+        else:
+            self.runtime = ct.CDLL(str(runtime))
         api = self.runtime.OrtGetApiBase
         api.restype = ct.c_void_p
         api.argtypes = []
         lib = ct.CDLL(str(bridge))
-        lib.detector_new.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_int]
-        lib.detector_new.restype = ct.c_void_p
+        lib.detector_from_bytes.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_size_t, ct.c_int]
+        lib.detector_from_bytes.restype = ct.c_void_p
         lib.detector_free.argtypes = [ct.c_void_p]
         lib.detector_free.restype = None
         self.run = lib.detector_run
@@ -38,7 +42,8 @@ class Detector:
         # Bound CPU competition with OCR on small Linux guests.
         small = sys.platform == 'linux' and len(os.sched_getaffinity(0)) <= 4
         self.live_edge = 512 if small else 640
-        self.handle = lib.detector_new(api(), os.fsencode(model), 1 if small else 4)
+        data = load_model()
+        self.handle = lib.detector_from_bytes(api(), data, len(data), 1 if small else 4)
         if not self.handle:
             raise RuntimeError('DETECTOR_INIT_FAILED')
         finalize(self, lib.detector_free, self.handle)

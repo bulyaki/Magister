@@ -8,12 +8,11 @@ ABI reference: https://github.com/tesseract-ocr/tesseract/blob/5.5.0/include/tes
 import ctypes as c
 import hashlib
 import os
-import sys
 from importlib.machinery import ExtensionFileLoader, PathFinder
 from importlib.util import find_spec
 from weakref import finalize
 
-from model_loader import ENG, MODELS
+from model_loader import ENG, MODELS, linux_library
 
 ENG_BYTES = 4_113_088
 
@@ -33,19 +32,7 @@ def library_path():
 
 
 def backend():
-    path = library_path()
-    # CDLL's constructor holds the interpreter lock during dlopen. Loading
-    # Tesseract also maps its codec dependencies. Let capture and model
-    # verification run in Python while the dynamic linker does that work.
-    # Keep the handle for the lifetime of this one-shot process, as CDLL does.
-    load = c.CDLL(None).dlopen
-    load.argtypes = [c.c_char_p, c.c_int]
-    load.restype = c.c_void_p
-    sys.audit('ctypes.dlopen', path)
-    handle = load(os.fsencode(path), os.RTLD_NOW | os.RTLD_LOCAL)
-    if not handle:
-        raise ImportError('Cannot load Tesseract extension')
-    library = c.CDLL(path, handle=handle)
+    library = linux_library(library_path())
     library.TessVersion.restype = c.c_char_p
     library.TessVersion.argtypes = []
     version = library.TessVersion() or b''

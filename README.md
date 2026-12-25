@@ -90,6 +90,8 @@ An application can register its PID before the first accessible window exists. O
 
 Run `python scripts/browser.py --launch` to open an isolated Chrome profile at process launch (on Mac, at application registration). Add `--navigate` to replace the initial document after open. Use `--early` instead of `--launch` to wait for the first renderer. On headless Linux, prefix the command with `bash scripts/x11-session.sh`.
 
+For a [Chromium stability check](docs/Benchmarks.md#repeated-chromium-edits), use `python scripts/browser.py --launch --navigate --runs 3 --edits 8`. Each run creates a fresh profile. The page renames a button on each edit and moves it after the first edit. The test checks 66 control identities, updated bounds, subtree reads and change replay, and reports how many edits required a full resync.
+
 To check a physical Linux GPU, run `python3 scripts/browser.py --gpu` from an active graphical session with Chromium installed. Set `MAGISTER_BROWSER` for a different Chromium executable. This test uses a temporary browser profile, WebGL2 framebuffer readback and an AT-SPI edit. It requires a matching bound Intel, AMD or NVIDIA PCI display driver. Software rendering, virtual renderers and systems without that PCI evidence do not qualify. This checks browser rendering and accessibility. Inference uses the CPU.
 
 On a noninteractive capture path, run `python scripts/bench.py complex large` or add `--load 3` to run three CPU competitors for the duration of the test. Avoid benchmarking on an interactive Wayland desktop. Each mode launches 30 cold sessions and one warm session, which can prompt separately.
