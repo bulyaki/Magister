@@ -15,7 +15,8 @@ class Client:
         self.send(dict(method='notifications/initialized'))
         tools = self.request('tools/list', {})['tools']
         assert {t['name'] for t in tools} == {'magister_'+name for name in
-                                               ('open','snapshot','changes','find','status','close')}
+                                               ('open','snapshot','changes','find','status','close',
+                                                'act','run_scenario','screenshot','record_start','record_stop')}
 
     def send(self, msg):
         self.p.stdin.write(json.dumps(dict(jsonrpc='2.0', **msg)).encode()+b'\n')

@@ -1,4 +1,4 @@
-"""Short-lived read-only grants managed by the local operator, never by MCP.
+"""Short-lived grants managed by the local operator, never by MCP.
 
 MAGISTER_GRANTS must name a trusted private directory. The owner is the
 authority, including other processes running as that user. On Windows the
@@ -20,6 +20,8 @@ import uuid
 
 _LIMIT = 16384
 _ALIAS = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}')
+_BASE = {'version', 'id', 'app', 'pid', 'birth', 'issued', 'ttl', 'window', 'masks', 'sdk', 'pin'}
+_DEFAULTS = dict(pointer=False, keyboard=False, record=False, output=None, outputIdentity=None)
 
 
 if sys.platform == 'darwin':
@@ -99,6 +101,20 @@ def _directory(create=False):
     return root
 
 
+def _output_identity(location, root, create=False):
+    """Bind exports to a separate, private directory for the grant's lifetime."""
+    path = Path(location)
+    try:
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
+        _private(path, info, True)
+        _require(not os.path.samestat(info, root.stat()))
+        return [info.st_dev, info.st_ino]
+    except (OSError, RuntimeError):
+        raise RuntimeError('OUTPUT_DIRECTORY_UNSAFE') from None
+
+
 def _birth(pid):
     """Identify a live process without reading its command line or window names."""
     try:
@@ -145,6 +161,15 @@ def _validate(data):
     if sdk is not None:
         _require(window is None and isinstance(sdk, str) and '\0' not in sdk
                  and len(sdk) <= 2048 and Path(sdk).is_absolute())
+    for flag in ('pointer', 'keyboard', 'record'):
+        _require(type(data[flag]) is bool and (not data[flag] or window is not None))
+    output = data['output']
+    _require(not data['record'] or output is not None)
+    if output is not None:
+        _require(window is not None and isinstance(output, str) and '\0' not in output
+                 and len(output) <= 2048 and Path(output).is_absolute())
+        if os.name == 'nt':
+            _require(re.fullmatch('[a-zA-Z]:', Path(output).drive) and ':' not in output[2:])
 
 
 def _record(path):
@@ -158,10 +183,19 @@ def _record(path):
             raw = file.read(_LIMIT+1)
         _require(len(raw) <= _LIMIT)
         data = json.loads(raw)
-        _require(isinstance(data, dict) and set(data) == {
-            'version', 'id', 'app', 'pid', 'birth', 'issued', 'ttl', 'window', 'masks', 'sdk', 'pin'})
+        _require(isinstance(data, dict) and _integer(data.get('version'), 1, 2))
+        if data['version'] == 1:
+            # Existing approvals never imply permission to act or save media.
+            _require(data.keys() == _BASE)
+            data.update(_DEFAULTS)
+        else:
+            _require(data.keys() == _BASE | _DEFAULTS.keys())
         _validate(data)
-        _require(_integer(data['version'], 1, 1) and _alias(data['app']) == path.name
+        identity = data['outputIdentity']
+        _require(identity is None if data['output'] is None else
+                 isinstance(identity, list) and len(identity) == 2 and
+                 all(type(v) is int for v in identity))
+        _require(_alias(data['app']) == path.name
                  and _integer(data['issued'], 1, 2**63-1) and isinstance(data['birth'], str)
                  and isinstance(data['id'], str) and uuid.UUID(data['id']).version == 4)
         pin = data['pin']
@@ -174,41 +208,50 @@ def _record(path):
         raise RuntimeError('INVALID_GRANT') from None
 
 
-def _remaining(data):
+def _remaining(data, root):
     elapsed = time.time_ns() // 1_000_000 - data['issued']
     _require(0 <= elapsed < data['ttl']*1000, 'GRANT_EXPIRED')
     _require(_birth(data['pid']) == data['birth'], 'TARGET_CHANGED')
+    if data['output'] is not None:
+        _require(_output_identity(data['output'], root) == data['outputIdentity'],
+                 'OUTPUT_DIRECTORY_UNSAFE')
     return (data['ttl']*1000-elapsed)/1000
 
 
 def _public(data):
     return dict(app=data['app'], pid=data['pid'], expiresUnixMs=data['issued']+data['ttl']*1000,
                 window=data['window'], capture=data['window'] is not None,
+                pointer=data['pointer'], keyboard=data['keyboard'], record=data['record'],
+                screenshot=data['output'] is not None,
                 sdk=data['sdk'] is not None, maskCount=len(data['masks']))
 
 
 class Grant:
     def __init__(self, app):
         self._file = _alias(app)
-        self._data = data = _record(_directory()/self._file)
-        self._deadline = time.monotonic() + _remaining(data)
+        root = _directory()
+        self._data = data = _record(root/self._file)
+        self._deadline = time.monotonic() + _remaining(data, root)
         self.pid, self.window = data['pid'], data['window']
         self.masks = [list(mask) for mask in data['masks']]
         self.sdk, self.pin = data['sdk'], data['pin']
+        self.pointer, self.keyboard = data['pointer'], data['keyboard']
+        self.output, self.record = data['output'], data['record']
 
     def public(self):
         return _public(self._data)
 
     def check(self):
         try:
-            current = _record(_directory()/self._file)
+            root = _directory()
+            current = _record(root/self._file)
         except RuntimeError as error:
             if str(error) == 'TARGET_NOT_GRANTED':
                 raise RuntimeError('GRANT_REVOKED') from None
             raise
         _require(self._data == current, 'GRANT_REVOKED')
         _require(time.monotonic() < self._deadline, 'GRANT_EXPIRED')
-        _remaining(current)
+        _remaining(current, root)
 
 
 def manage(request):
@@ -228,7 +271,7 @@ def manage(request):
             data = _record(path)
             entry = _public(data)
             try:
-                _remaining(data)
+                _remaining(data, root)
                 entry['status'] = 'active'
             except RuntimeError as error:
                 entry['status'] = str(error)
@@ -245,17 +288,21 @@ def manage(request):
         except OSError:
             raise RuntimeError('GRANT_REVOKE_FAILED') from None
         return dict(app=app, revoked=True)
-    data = dict(version=1, id=str(uuid.uuid4()), app=app, pid=request.get('pid'),
+    data = dict(version=2, id=str(uuid.uuid4()), app=app, pid=request.get('pid'),
                 ttl=request.get('ttl'), window=request.get('window'),
-                masks=request.get('masks', []), sdk=request.get('sdk'), pin=None)
+                masks=request.get('masks', []), sdk=request.get('sdk'), pin=None,
+                pointer=request.get('pointer', False), keyboard=request.get('keyboard', False),
+                record=request.get('record', False), output=request.get('output'), outputIdentity=None)
     _validate(data)
     root = _directory(create=True)
     data['birth'] = _birth(data['pid'])
+    if data['output'] is not None:
+        data['outputIdentity'] = _output_identity(data['output'], root, create=True)
     if data['sdk'] is not None:
         import publisher
         data['pin'] = publisher.pin(data['sdk'], data['pid'])
     data['issued'] = time.time_ns() // 1_000_000
-    _remaining(data)
+    _remaining(data, root)
     raw = json.dumps(data, ensure_ascii=False).encode()
     _require(len(raw) <= _LIMIT)
     try:

@@ -1,4 +1,4 @@
-"""One isolated, bounded, read-only provider per session. JSON Lines over private pipes."""
+"""One isolated provider per session. Input and media need explicit operator grants."""
 import collections
 from math import dist
 from geometry import clip
@@ -78,7 +78,7 @@ def platform_api():
 
 
 def doctor():
-    result = dict(platform=sys.platform, readOnly=True, models={})
+    result = dict(platform=sys.platform, readOnlyByDefault=True, models={})
     try:
         result.update(platform_api().probe())
     except Exception:
@@ -166,6 +166,26 @@ class Session:
         self.visual = {}
         self.loading = None
         self.grant = None
+        self.media = None
+
+    def abort_media(self):
+        if self.media:
+            self.media.abort()
+
+    def execute(self, step):
+        self.check_grant()
+        if not self.last or not self.grant.window or not self.last['capabilities']['capture']:
+            raise RuntimeError('WINDOW_GRANT_REQUIRED')
+        if step.get('op') in ('screenshot', 'recordStart', 'recordStop'):
+            from media import Media
+            if self.media is None:
+                self.media = Media()
+            result = self.media.execute(self, step)
+        else:
+            from interaction import execute
+            result = execute(self, step)
+        self.check_grant()
+        return result
 
     def check_grant(self):
         if not self.grant:
@@ -201,6 +221,11 @@ class Session:
         self.ids = identities
 
     def observe(self, request):
+        if request.get('abortMedia'):
+            self.abort_media()
+            return dict(recording=False)
+        if 'execute' in request:
+            return self.execute(request['execute'])
         if request.get('checkGrant'):
             self.check_grant()
             return dict(granted=True)
@@ -407,7 +432,8 @@ class Session:
             rect = top.get('box')
             if rect:
                 width, height = map(round, rect[2:])
-                spaces.append(dict(id=f'p{i}', unit='surface_px', width=width, height=height, inputMapped=False))
+                spaces.append(dict(id=f'p{i}', unit='surface_px', width=width, height=height,
+                                   inputMapped=bool(self.grant and self.grant.pointer)))
             for n in walk([top]):
                 box = n.pop('box', None)
                 if box and rect:
@@ -423,7 +449,9 @@ class Session:
         snap = dict(origin='image' if not info else 'live', coverage='unknown' if not info else
                     ('partial' if issues else 'provider'), issues=issues, spaces=spaces, root=root,
                     capabilities=dict(inspect=True, capture=bool(image and info and 'fixture_offscreen_render' not in issues), semantic=False,
-                                      pointer=False, keyboard=False, record=False))
+                                      pointer=bool(self.grant and self.grant.pointer),
+                                      keyboard=bool(self.grant and self.grant.keyboard and not self.grant.masks),
+                                      record=bool(self.grant and self.grant.record)))
         times['provider'] = (clock()-start)*1000
         notifications = getattr(self.target, 'notifications', 0)
         traversal = getattr(self.target, 'traversal', None)
@@ -452,8 +480,10 @@ if __name__ == '__main__':
                 response = doctor() if 'doctor' in request else session.observe(request)
             print(json.dumps(response, allow_nan=False, separators=(',', ':')), flush=True)
         except Exception as error:
+            session.abort_media()
             if os.getenv('MAGISTER_FIXTURE_DEBUG') and os.getenv('MAGISTER_FIXTURE'):
                 import traceback
                 traceback.print_exc()
             code = str(error) if isinstance(error, RuntimeError) else 'PROVIDER_ERROR'
             print(json.dumps(dict(error=code if code.isidentifier() and code.isupper() else 'PROVIDER_ERROR')), flush=True)
+    session.abort_media()

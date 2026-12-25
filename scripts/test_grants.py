@@ -63,6 +63,60 @@ class Permissions(unittest.TestCase):
                 grants.Grant('Editor')
             self.assertEqual(grants.manage(dict(op='list'))['grants'][0]['status'], 'GRANT_EXPIRED')
 
+    def test_legacy_window_grants_remain_read_only(self):
+        grants.manage(dict(self.issue, window=31))
+        file, = self.directory.glob('*.grant')
+        data = json.loads(file.read_text())
+        data['version'] = 1
+        for field in ('pointer', 'keyboard', 'record', 'output', 'outputIdentity'):
+            del data[field]
+        file.write_text(json.dumps(data))
+        old = grants.Grant('Editor')
+        old.check()
+        self.assertTrue(old.public()['capture'])
+        self.assertFalse(old.pointer or old.keyboard or old.record or old.output)
+        self.assertFalse(old.public()['screenshot'])
+        file.write_text(json.dumps(dict(data, pointer=True)))
+        with self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
+            grants.Grant('Editor')
+
+    def test_independent_window_capabilities(self):
+        output = self.directory.parent/'captures'
+        grants.manage(dict(self.issue, window=31, pointer=True))
+        pointer = grants.Grant('Editor')
+        self.assertTrue(pointer.pointer)
+        self.assertFalse(pointer.keyboard or pointer.output or pointer.record)
+        grants.manage(self.revoke)
+        public = grants.manage(dict(self.issue, window=31, keyboard=True, output=str(output)))
+        self.assertTrue(public['keyboard'] and public['screenshot'])
+        self.assertFalse(public['pointer'] or public['record'])
+        self.assertFalse({'output', 'outputIdentity'} & public.keys())
+        self.assertTrue(output.is_dir())
+        self.assertEqual(grants.manage(dict(op='list'))['grants'], [dict(public, status='active')])
+        grants.manage(self.revoke)
+        grants.manage(dict(self.issue, window=31, output=str(output), record=True))
+        recording = grants.Grant('Editor')
+        self.assertEqual(recording.output, str(output))
+        self.assertTrue(recording.record)
+        self.assertFalse(recording.keyboard or recording.pointer)
+        recording.check()
+        output.rename(output.with_name('original'))
+        output.mkdir(mode=0o700)
+        with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):
+            recording.check()
+        with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):
+            grants.Grant('Editor')
+        status, = grants.manage(dict(op='list'))['grants']
+        self.assertEqual(status['status'], 'OUTPUT_DIRECTORY_UNSAFE')
+        grants.manage(self.revoke)
+        with self.assertRaisesRegex(RuntimeError, '^GRANT_REVOKED$'):
+            recording.check()
+
+    def test_output_separate_from_registry(self):
+        with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):
+            grants.manage(dict(self.issue, window=31, output=str(self.directory)))
+        self.assertEqual(grants.manage(dict(op='list'))['grants'], [])
+
     def test_process_lifetime(self):
         with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
                               stdin=subprocess.PIPE) as child:
@@ -82,6 +136,11 @@ class Permissions(unittest.TestCase):
         for changes in (dict(app='../other'), dict(app='StudioDemo'), dict(app=''),
                         dict(pid=0), dict(pid=True), dict(ttl=0), dict(ttl=86401),
                         dict(window=0), dict(sdk='relative'), dict(window=1, sdk=str(self.directory)),
+                        dict(pointer=True), dict(keyboard=True), dict(output=str(self.directory)),
+                        dict(sdk=str(self.directory), pointer=True), dict(window=1, record=True),
+                        dict(window=1, output='relative'), dict(window=1, output=True),
+                        dict(window=1, keyboard=1), dict(window=1, pointer='yes'),
+                        dict(window=1, output=str(self.directory), record=1),
                         dict(masks=[[1, 2, 3, 4]]), dict(window=1, masks=[[0, 0, 0, 1]]),
                         dict(window=1, masks=[[1, 2, 3, 4]]*65)):
             with self.subTest(changes=changes), self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
@@ -105,6 +164,25 @@ class Permissions(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
                 grants.Grant('Editor')
         grants.manage(self.revoke)
+
+    @unittest.skipIf(os.name == 'nt', 'Unix owner and permission modes')
+    def test_output_directory_access_changes(self):
+        output = self.directory.parent/'captures'
+        request = dict(self.issue, window=31, output=str(output))
+        grants.manage(request)
+        held = grants.Grant('Editor')
+        self.assertFalse(output.stat().st_mode & 0o077)
+        output.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):
+            held.check()
+        output.chmod(0o700)
+        original = output.rename(output.with_name('original'))
+        output.symlink_to(original, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):
+            held.check()
+        grants.manage(self.revoke)
+        with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):
+            grants.manage(request)
 
     @unittest.skipIf(os.name == 'nt', 'Unix owner and permission modes')
     def test_shared_directory_and_symlinks(self):

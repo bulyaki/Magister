@@ -1,4 +1,5 @@
 use crate::provider::{Session, granted_image};
+use crate::scenario::{self, Step};
 use anyhow::{Context, Result, ensure};
 use magister::Selector;
 use rmcp::{
@@ -43,6 +44,33 @@ struct Find {
     session: String,
     selector: Selector,
 }
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Act {
+    session: String,
+    rev: i64,
+    step: Step,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    session: String,
+    rev: i64,
+    steps: Vec<Step>,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Screenshot {
+    session: String,
+    name: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    session: String,
+    name: String,
+    fps: Option<u32>,
+}
 #[derive(Clone)]
 struct Inspector {
     router: ToolRouter<Self>,
@@ -54,7 +82,10 @@ fn answer(result: Result<Value>) -> CallToolResult {
         Ok(_) => CallToolResult::structured_error(
             json!({"error":"INLINE_LIMIT","hint":"Use outline, subtree or CLI file export"}),
         ),
-        Err(e) => CallToolResult::structured_error(json!({"error":e.to_string()})),
+        Err(e) => CallToolResult::structured_error(
+            e.downcast_ref::<scenario::Failure>()
+                .map_or_else(|| json!({"error":e.to_string()}), |f| f.report.clone()),
+        ),
     }
 }
 impl Inspector {
@@ -81,7 +112,7 @@ impl Inspector {
 }
 #[tool_router(router=router)]
 impl Inspector {
-    /// Open a single read-only session for the locally granted app or image.
+    /// Open one approved app or image. Check capabilities and grant before use.
     #[tool]
     fn magister_open(&self, Parameters(p): Parameters<Open>) -> CallToolResult {
         answer((|| {
@@ -134,6 +165,44 @@ impl Inspector {
     #[tool]
     fn magister_status(&self, Parameters(p): Parameters<Handle>) -> CallToolResult {
         self.with(&p.session, |s| s.status())
+    }
+    /// Execute one approved step at a known revision. Coordinates are window-local physical pixels. Verify the effect before continuing.
+    #[tool]
+    fn magister_act(&self, Parameters(p): Parameters<Act>) -> CallToolResult {
+        self.with(&p.session, |s| scenario::run(s, vec![p.step], Some(p.rev)))
+    }
+    /// Execute ordered steps in one grant. Stop at first failure. Include wait or assert to verify input. Never retry a dispatched input blindly.
+    #[tool]
+    fn magister_run_scenario(&self, Parameters(p): Parameters<Run>) -> CallToolResult {
+        self.with(&p.session, |s| scenario::run(s, p.steps, Some(p.rev)))
+    }
+    /// Save a masked PNG to the operator-approved directory. Supply a new basename ending in .png.
+    #[tool]
+    fn magister_screenshot(&self, Parameters(p): Parameters<Screenshot>) -> CallToolResult {
+        self.with(&p.session, |s| {
+            scenario::run(s, vec![Step::Screenshot { name: p.name }], None)
+        })
+    }
+    /// Start a silent scoped recording to a new .mp4 basename. Requires an explicit recording grant. Call record_stop to publish.
+    #[tool]
+    fn magister_record_start(&self, Parameters(p): Parameters<Record>) -> CallToolResult {
+        self.with(&p.session, |s| {
+            scenario::run(
+                s,
+                vec![Step::RecordStart {
+                    name: p.name,
+                    fps: p.fps,
+                }],
+                None,
+            )
+        })
+    }
+    /// Finish and publish the current recording. Closing without stopping discards it.
+    #[tool]
+    fn magister_record_stop(&self, Parameters(p): Parameters<Handle>) -> CallToolResult {
+        self.with(&p.session, |s| {
+            scenario::run(s, vec![Step::RecordStop {}], None)
+        })
     }
     /// Release the worker and discard all cached revisions.
     #[tool]

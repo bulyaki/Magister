@@ -1,18 +1,19 @@
 mod mcp;
 mod provider;
-use anyhow::Result;
+mod scenario;
+use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use provider::{Session, Worker};
 use serde_json::{Value, json};
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
 #[derive(Parser)]
 #[command(
     version,
-    about = "Read-only local desktop inspector • Code Pro Quo Ltd"
+    about = "Local desktop inspection and operator-granted automation • Code Pro Quo Ltd"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -43,6 +44,18 @@ enum Cmd {
         /// Additionally permit capture of this window ID (decimal).
         #[arg(long, conflicts_with = "sdk")]
         window: Option<u64>,
+        /// Allow window-targeted pointer events.
+        #[arg(long, requires = "window")]
+        pointer: bool,
+        /// Allow focused keyboard events in the approved window.
+        #[arg(long, requires = "window", conflicts_with = "mask")]
+        keyboard: bool,
+        /// Private absolute output directory for PNG screenshots.
+        #[arg(long, requires = "window")]
+        output: Option<String>,
+        /// Permit silent MP4 recording to the approved output directory.
+        #[arg(long, requires = "output")]
+        record: bool,
         /// Black out a window-local pixel rectangle before inference. Repeatable.
         #[arg(long, requires = "window", value_name = "X,Y,W,H", value_parser = rectangle)]
         mask: Vec<[u32; 4]>,
@@ -81,7 +94,20 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         interval_ms: u64,
     },
-    /// Run the read-only MCP server over stdio.
+    /// Execute a bounded JSON scenario against an explicitly granted app.
+    Run {
+        #[arg(long)]
+        app: String,
+        file: PathBuf,
+    },
+    /// Export one PNG into the application's granted output directory.
+    Screenshot {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        name: String,
+    },
+    /// Serve MCP over stdio. Grants are managed outside MCP.
     Mcp,
 }
 fn rectangle(s: &str) -> Result<[u32; 4], &'static str> {
@@ -128,6 +154,29 @@ fn snapshot(mut target: Value, out: Output) -> Result<()> {
         write(session.store.bytes()?, out.out.as_deref())
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioFile {
+    app: Option<String>,
+    name: Option<String>,
+    steps: Vec<scenario::Step>,
+}
+fn run_steps(app: String, steps: Vec<scenario::Step>) -> Result<()> {
+    let last_record = steps.iter().rev().find(|step| {
+        matches!(
+            step,
+            scenario::Step::RecordStart { .. } | scenario::Step::RecordStop {}
+        )
+    });
+    ensure!(
+        !matches!(last_record, Some(scenario::Step::RecordStart { .. })),
+        "MISSING_RECORD_STOP"
+    );
+    let mut s = Session::open(json!({"app":app}))?;
+    let report = scenario::run(&mut s, steps, None)?;
+    ensure!(s.status()?["recording"] != true, "MISSING_RECORD_STOP");
+    write(&serde_json::to_vec(&report)?, None)
+}
 fn run() -> Result<()> {
     let cli = Cli::try_parse().unwrap_or_else(|e| {
         if e.use_stderr() {
@@ -145,10 +194,15 @@ fn run() -> Result<()> {
             pid,
             ttl,
             window,
+            pointer,
+            keyboard,
+            output,
+            record,
             mask,
             sdk,
         } => manage(json!({
-            "op":"grant", "app":app, "pid":pid, "ttl":ttl, "window":window, "masks":mask, "sdk":sdk
+            "op":"grant", "app":app, "pid":pid, "ttl":ttl, "window":window, "masks":mask, "sdk":sdk,
+            "pointer":pointer, "keyboard":keyboard, "output":output, "record":record
         })),
         Cmd::Grants => manage(json!({"op":"list"})),
         Cmd::Revoke { app } => manage(json!({"op":"revoke","app":app})),
@@ -207,6 +261,22 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Run { app, file } => {
+            let file = std::fs::File::open(file)?;
+            ensure!(file.metadata()?.is_file(), "INVALID_SCENARIO_FILE");
+            let mut bytes = Vec::new();
+            file.take(1_048_577).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 1_048_576, "SCENARIO_TOO_LARGE");
+            let case: ScenarioFile =
+                serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("INVALID_SCENARIO"))?;
+            ensure!(
+                case.app.as_ref().is_none_or(|a| a == &app),
+                "WRONG_APPLICATION"
+            );
+            ensure!(case.name.is_none_or(|n| n.len() <= 256), "INVALID_SCENARIO");
+            run_steps(app, case.steps)
+        }
+        Cmd::Screenshot { app, name } => run_steps(app, vec![scenario::Step::Screenshot { name }]),
         Cmd::Mcp => tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -216,7 +286,11 @@ fn run() -> Result<()> {
 }
 fn main() {
     if let Err(e) = run() {
-        eprintln!("{}", json!({"error":e.to_string()}));
+        if let Some(failure) = e.downcast_ref::<scenario::Failure>() {
+            eprintln!("{}", failure.report);
+        } else {
+            eprintln!("{}", json!({"error":e.to_string()}));
+        }
         std::process::exit(1)
     }
 }

@@ -1,0 +1,22 @@
+{
+  "name": "Inspect Separation Workflow and return Home",
+  "app": "SpherifyLab",
+  "steps": [
+    {"op":"assert","target":{"name":"Album Timeline","role":"button"}},
+    {"op":"recordStart","name":"Spherify-tour.mp4","fps":24},
+    {"op":"screenshot","name":"Spherify-home.png"},
+    {"op":"move","target":{"name":"Separation Workflow"}},
+    {"op":"cue","label":"Open the workflow editor","holdMs":700},
+    {"op":"click","target":{"name":"Separation Workflow"}},
+    {"op":"wait","target":{"role":"button","name":"Add Node"},"timeoutMs":5000},
+    {"op":"assert","target":{"name":"Album Timeline"},"expect":{"exists":false}},
+    {"op":"screenshot","name":"Spherify-workflow.png"},
+    {"op":"cue","label":"Review the workflow","holdMs":800},
+    {"op":"move","target":{"name":"Home"},"durationMs":900},
+    {"op":"click","target":{"name":"Home"}},
+    {"op":"wait","target":{"role":"button","name":"Album Timeline"},"timeoutMs":5000},
+    {"op":"assert","target":{"name":"Add Node"},"expect":{"exists":false}},
+    {"op":"cue","label":"Home again","holdMs":700},
+    {"op":"recordStop"}
+  ]
+}

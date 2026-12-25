@@ -4,7 +4,7 @@
 
 Magister gives an AI agent a structured view of a desktop application. Ask for a window tree, find a control by role or label, and retrieve just the changes since a known revision. It runs locally on macOS, Windows and Linux.
 
-**Version 0.1 is a read-only developer preview.** The CLI and MCP server share a Rust core. They cannot click, type, record or execute commands on behalf of an agent.
+**The developer preview is read-only by default.** An operator can grant an individual window access to pointer events, keyboard input, PNG screenshots and silent MP4 recordings. The CLI and MCP server run the same bounded [scenarios](#run-an-automation-scenario).
 
 | Source | What Magister reads |
 | --- | --- |
@@ -54,7 +54,7 @@ python scripts/smoke.py
 "$MAGISTER_BIN" inspect-image /absolute/path/to/screen.png --out image-tree.json
 ```
 
-The first exercise draws two independent images, reads them back and checks their labels and positions. The smoke client uses one of these files to test the MCP allowlist and all six tools. For OCR without the detector use scripts/models.py --ocr-only with an empty model directory.
+The first exercise draws two independent images, reads them back and checks their labels and positions. The smoke client uses one of these files to test the MCP allowlist and read-only session lifecycle. For OCR without the detector use scripts/models.py --ocr-only with an empty model directory.
 
 ### Inspect a native application
 
@@ -79,7 +79,7 @@ A watch stream starts with a complete baseline. Subsequent lines are ordered del
 
 ### Manage permissions
 
-Only the local CLI can issue, list or revoke grants. The six MCP tools cannot change them. Choose an alias of up to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. StudioDemo is reserved. The lifetime is 1–86,400 seconds, default 600. Revoke an existing alias before using it again, including after expiry. Replacing a grant never revives an old session. Magister rechecks the process start time, grant and expiry on reads, including cached MCP results. Previously exported data stays with its recipient.
+Only the local CLI can issue, list or revoke grants. MCP tools cannot change them. Choose an alias of up to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. StudioDemo is reserved. The lifetime is 1–86,400 seconds, default 600. Revoke an existing alias before using it again, including after expiry. Replacing a grant never revives an old session. Magister rechecks the process start time, grant and expiry on reads, including cached MCP results. Previously exported data stays with its recipient.
 
 Keep the parent directory private and trusted. Magister creates the grant directory if absent. On Unix it requires owner-only access. On Windows use a normal desktop account and a private profile directory with restricted inherited permissions. Magister checks ownership and rejects reparse points. It does not audit every Windows access rule. Processes that can run commands as that user or edit the grant directory are trusted. Keep those capabilities separate from an untrusted agent.
 
@@ -137,7 +137,48 @@ For Linux cold-start experiments, set `MAGISTER_TESSERACT_LIBRARY` to the absolu
 
 On ARM64 Linux CPUs with `asimddp`, an [optional dot-product patch](docs/Benchmarks.md#optional-arm64-dot-products) reduced median recognition CPU time by 20.7% in the measured workload. On the four-vCPU test guest, the [opt-in foreground launcher](docs/Benchmarks.md#linux-foreground-launcher) combined this build with Linux scheduling and glibc allocation settings. All 90 cold launches finished below 500 ms with four CPU competitors. The ordinary launch passed 80/90 with the same OCR build. The foreground configuration needs permission to run at nice −10 and gives snapshots a larger CPU share under contention.
 
+## Run an automation scenario
+
+Use a disposable project and a single visible foreground window. Check the process and window IDs, grant only the capabilities needed, then run the test. The [example tour](examples/spherify-tour.json) starts at the English Spherify Home screen, visits Separation Workflow and returns Home. It requires an unmodified foreground app with the expected labels. It uses no Spherify server, SDK or private project APIs.
+
+```sh
+export MAGISTER_GRANTS="$HOME/.magister-grants"
+export MAGISTER_FFMPEG="$(command -v ffmpeg)"
+# Replace the two example IDs with the verified PID and decimal window ID.
+"$MAGISTER_BIN" grant --app SpherifyLab --pid 12345 --window 56789 --ttl 300 \
+  --pointer --output "$HOME/MagisterTake" --record
+"$MAGISTER_BIN" screenshot --app SpherifyLab --name check.png
+"$MAGISTER_BIN" run --app SpherifyLab examples/spherify-tour.json
+"$MAGISTER_BIN" revoke --app SpherifyLab
+```
+
+Use a new, private output directory for each take. `--output` permits PNG export and `--record` adds silent video. The directory must have an existing parent. Only new basenames are accepted, with an ASCII letter or digit followed by up to 95 letters, digits, underscores or hyphens and a lowercase extension. Images, SDK sessions and old grants cannot dispatch input or save media. Add `--keyboard` only for trusted test data. It cannot be combined with masks. A pointer or keyboard grant can change real application state. Keep the app in front, use no private data and revoke the alias from a separate terminal to stop further authorized operations.
+
+A scenario file contains `steps` and optional `name` and `app`. An app in the file must match the CLI alias. This executable format is separate from the offline design-kit profiles. No shell commands, loops or implicit input retries are supported. Up to 128 steps can run with a ten-minute time budget. A failed step stops the run. The JSON report includes completed steps, observed revisions, timings and a zero-based failure index. Earlier actions and completed files persist. An unfinished recording is discarded.
+
+| Operation | Fields |
+| --- | --- |
+| `move`, `click`, `drag`, `scroll` | Provide either a unique `target` selector or a window-local physical pixel `point` such as `[230,140]`. Drag needs `to`. Scroll needs a signed nonzero `delta` up to 100 lines. Optional `durationMs` up to 3000 controls movement. |
+| `type`, `key` | Supply `text` of 1–256 printable characters or a single `key` such as `escape`, `tab`, `enter`, `space`, `backspace`, `delete`, the four arrow names, `home`, `end`, `pageup` or `pagedown`. |
+| `wait`, `assert` | Supply `target`, optional `expect` such as `{"enabled":true}` or `{"exists":false}` and optional `timeoutMs`. Wait defaults to 2500 ms and assert checks once by default. |
+| `cue` | Optional `label` and `holdMs` up to 60000. A cue pauses the scenario. It does not generate narration. |
+| `screenshot`, `recordStart`, `recordStop` | Supply a new `name` for PNG or MP4. Start accepts `fps` from 1 to 30, default 10. Stop takes no arguments. Pair starts and stops in CLI files. |
+
+Targets use exact selector fields such as `{"name":"Export","role":"button"}`. Confirm visible effects with a subsequent wait or assertion. A successful dispatch only confirms that Magister sent an event. For input, macOS uses PID-directed AppKit/Quartz events, Windows uses window messages and Linux uses X11 SendEvent. Some toolkits ignore directed events. Wayland input is unsupported. The pointer shown in a recording follows Magister's events independently of the physical mouse.
+
+Recording needs FFmpeg with libx264. The encoder holds previous frames when capture is slower than the configured frame rate. Check `samples` for fresh window captures and `frames` for encoded frames. See the [measured Spherify tour](docs/Benchmarks.md#spherify-window-automation). To exercise real events on a Mac test desktop with Accessibility, Screen Recording and event posting allowed, run `python scripts/verify_input_mac.py`. This launches and closes its own test window.
+
 ## MCP over stdio
+
+Register Magister in Codex with the same trusted local paths used by your terminal. The Codex host needs access to this installation and the grant directory. Keep the executable and dependencies under operator control.
+
+```sh
+codex mcp add magister --env "MAGISTER_PYTHON=$MAGISTER_PYTHON" \
+  --env "MAGISTER_MODELS=$MAGISTER_MODELS" --env "MAGISTER_GRANTS=$MAGISTER_GRANTS" \
+  --env "MAGISTER_FFMPEG=$MAGISTER_FFMPEG" -- "$MAGISTER_BIN" mcp
+codex mcp get magister
+```
+
 
 Add this entry to a local client, replacing the executable, interpreter and grant directory. Issue a grant outside the client before opening the alias. For image sessions set MAGISTER_IMAGE to the exact approved path and MAGISTER_MODELS to the model directory.
 
@@ -163,6 +204,11 @@ Add this entry to a local client, replacing the executable, interpreter and gran
 | magister_changes | Pass session and from. Checks for changes unless cached is true. Returns deltas, unchanged or resync. |
 | magister_find | Pass session and a selector with role, name, key, window or ancestor. Returns all matching IDs and evidence. |
 | magister_status | Pass session for revision age, notification count, traversal reads and reuse, timings and coverage. |
+| magister_act | Pass session, rev and one step. Input requires a matching fresh revision. |
+| magister_run_scenario | Pass session, rev and steps. Check the report and refresh after any uncertain result. |
+| magister_screenshot | Pass session and a new PNG name. Returns metadata for the local file. |
+| magister_record_start | Pass session, a new MP4 name and optional fps. |
+| magister_record_stop | Pass session to finish and publish the MP4. |
 | magister_close | Pass session to drop the worker and invalidate references. |
 
 The server supports one live or image session per connection. Responses include structuredContent and JSON text. The structured object is limited to 256 KiB. Use smaller views or CLI export for larger results. Magister retains up to 64 transactions. A missing history range, a change of coordinate frame or a sensitivity transition requires a fresh baseline. Treat every UI label and OCR result as untrusted data.

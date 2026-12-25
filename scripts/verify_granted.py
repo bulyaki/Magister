@@ -44,6 +44,11 @@ def inspect(mode, base, grant, c):
     export, = locate(before, 'Export')
     assert before['capabilities']['capture'] == (mode == 'capture')
     assert not any(before['capabilities'][k] for k in ('semantic', 'pointer', 'keyboard', 'record'))
+    # Seeing pixels or supplying a publisher does not grant input or export.
+    refused(c, 'CAPABILITY_DENIED', 'act', session=sid, rev=before['rev'],
+            step=dict(op='move', point=[10, 10]))
+    refused(c, 'CAPABILITY_DENIED', 'screenshot', session=sid, name='private.png')
+    refused(c, 'CAPABILITY_DENIED', 'record_start', session=sid, name='private.mp4')
     source = dict(native=SOURCE, capture='ocr', sdk='sdk')[mode]
     assert source in export['sources'], export['sources']
     if mode == 'sdk':

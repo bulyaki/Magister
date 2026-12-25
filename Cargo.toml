@@ -11,7 +11,7 @@ authors = ["Code Pro Quo Ltd"]
 publish = false
 license = "Apache-2.0"
 repository = "https://github.com/bulyaki/Magister"
-description = "Read-only desktop accessibility and local image inspection for agents"
+description = "Local desktop inspection and operator-granted automation for agents"
 
 [dependencies]
 anyhow = "1"

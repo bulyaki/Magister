@@ -2,6 +2,20 @@
 
 25 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
+## Spherify window automation
+
+On macOS ARM64 the installed Spherify 1.8.14 ran with an empty workspace under a temporary home. The [16-step tour](../examples/spherify-tour.json) ran through the Codex 0.177.3 app server using only Magister's stdio registration. The window grant enabled pointer, screenshots and recording. The test started at Home, used OCR to locate Separation Workflow, verified the native Add Node button and absence of Album Timeline, then selected Home and verified the inverse. No audio project was created or changed.
+
+| Measurement | Observed |
+| --- | ---: |
+| Scenario elapsed, including cues and assertions | 7,324 ms |
+| Two window PNGs | 1440 × 952 each |
+| Silent H.264 MP4 | 827,530 bytes, 6.542 s |
+| Encoded frames | 157 at 24 fps |
+| Fresh window samples | 38, about 5.8 per second |
+
+FFmpeg decoded all 157 frames. Comparing the decoded RGB images with both PNGs at a six-pixel sampling interval placed the workspace transitions at frames 50 and 128, zero-based. The synthetic pointer uses timestamped Magister positions even when the previous desktop sample is held. This short run measured playback and capture separately. It does not qualify real-time 24 fps capture, 4K, audio, Windows or Linux. The session had no access to Spherify's own MCP server.
+
 ## Live application and SDK inspection
 
 Run `python sdk/bench.py` with `MAGISTER_BIN` and `MAGISTER_PYTHON` pointing to the release and its interpreter. A Python publisher grants a private 1,000-button surface to a separate MCP process. Each of 50 consecutive updates renames one button. The test requires one delta containing the new label on every read and checks the final revision. Times are in milliseconds, using nearest rank.

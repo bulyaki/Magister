@@ -78,6 +78,13 @@ impl Worker {
             ("worker", include_str!("../platform/worker.py")),
             ("grants", include_str!("../platform/grants.py")),
             ("live", include_str!("../platform/live.py")),
+            ("media", include_str!("../platform/media.py")),
+            ("interaction", include_str!("../platform/interaction.py")),
+            (
+                "input_windows",
+                include_str!("../platform/input_windows.py"),
+            ),
+            ("input_x11", include_str!("../platform/input_x11.py")),
             ("publisher", include_str!("../platform/publisher.py")),
             (
                 "magister_sdk",
@@ -216,6 +223,7 @@ pub struct Session {
     traversal: Value,
     startup_recovery: Option<String>,
     grant: Option<Value>,
+    recording: bool,
 }
 fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Result<Snapshot> {
     ensure!(v.is_object(), "INVALID_PROVIDER_RESPONSE");
@@ -282,8 +290,26 @@ impl Session {
             traversal: r["traversal"].take(),
             startup_recovery,
             grant: r.get("grant").cloned(),
+            recording: false,
             times,
         })
+    }
+    pub fn execute(&mut self, step: Value) -> Result<Value> {
+        ensure!(self.grant.is_some(), "TARGET_NOT_GRANTED");
+        let worker = self.worker.as_mut().context("SESSION_CLOSED")?;
+        let result = worker.request(&json!({"execute":step}))?;
+        if let Some(active) = result.get("recording").and_then(Value::as_bool) {
+            self.recording = active;
+        }
+        Ok(result)
+    }
+    pub fn abort_media(&mut self) {
+        if self.recording
+            && let Some(worker) = self.worker.as_mut()
+        {
+            let _ = worker.request(&json!({"abortMedia":true}));
+        }
+        self.recording = false;
     }
     pub fn check_access(&mut self) -> Result<()> {
         if self.grant.is_some() {
@@ -353,6 +379,7 @@ impl Session {
         let s = self.store.read()?;
         let mut status = json!({"session":s.session,"rev":s.rev,"observedMs":s.observed_ms,"ageMs":self.start.elapsed().as_millis() as i64-s.observed_ms,
             "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications,"traversal":self.traversal});
+        status["recording"] = self.recording.into();
         if let Some(reason) = &self.startup_recovery {
             status["startupRecovery"] = reason.as_str().into();
         }
@@ -360,6 +387,11 @@ impl Session {
             status["grant"] = grant.clone();
         }
         Ok(status)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.abort_media();
     }
 }
 pub fn granted_image(path: &str) -> Result<Value> {
