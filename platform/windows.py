@@ -129,6 +129,7 @@ class Target:
             raise RuntimeError('TARGET_GONE')
         self.window_retries = 0
         self.hwnd = info.get('handle') or self.main_window()
+        self.live_capture = bool(info.get('liveCapture'))
         self.check()
         self.api = CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
         self.cache = self.api.CreateCacheRequest()
@@ -359,6 +360,10 @@ class Target:
             if not old:
                 raise RuntimeError('CAPTURE_FAILED')
             if not user.IsWindowVisible(handle):
+                # A granted window can be hidden between scope validation
+                # and PrintWindow. The offscreen route is fixture-only.
+                if self.live_capture:
+                    raise RuntimeError('CAPTURE_DENIED')
                 user.SendMessageTimeoutW(handle, 0x0318, dc, 12, 2, 1000, None)
             elif not user.PrintWindow(handle, dc, 2):
                 raise RuntimeError('CAPTURE_FAILED')

@@ -12,7 +12,7 @@ Magister gives an AI agent a structured view of a desktop application. Ask for a
 | Windows | UI Automation property caches, structure and property events, with MSAA role fallback |
 | Linux | AT-SPI2 over the accessibility bus on X11 or Wayland |
 | PNG or JPEG | Local CPU detection with Aether v6 Nano, Tesseract OCR and geometry heuristics |
-| Cooperative applications | An experimental JSON publisher demonstrated by StudioDemo |
+| Cooperative applications | An authenticated [local publisher](sdk/README.md) with stable keys and incremental edits |
 
 Return values include provider evidence, coverage and explicit unknown states. A session owns its node IDs. A change can be replayed only against its exact base. Missing history requests a resync. The [reference examples](docs/reference/v0.1/examples) illustrate the wire format, including future action and scenario messages.
 
@@ -58,14 +58,17 @@ The first exercise draws two independent images, reads them back and checks thei
 
 ### Inspect a native application
 
-Bind a local alias to the PID of an explicitly approved running application. The PID is selected by the operator, outside the model. Provide only the intended process and close the session if the application restarts.
+Choose a running process you have permission to inspect. In a trusted terminal, replace 12345 with its PID. The following grant allows read-only accessibility inspection of that process for ten minutes. Use the same absolute grant directory in the CLI and MCP host.
 
 ```sh
-export MAGISTER_APP=Editor
-export MAGISTER_PID=12345  # replace with the approved application's PID
+export MAGISTER_GRANTS="$HOME/.magister-grants"
+"$MAGISTER_BIN" grant --app Editor --pid 12345 --ttl 600
+"$MAGISTER_BIN" grants
 "$MAGISTER_BIN" snapshot --app Editor --out tree.json
 "$MAGISTER_BIN" snapshot --app Editor --outline
 "$MAGISTER_BIN" watch --app Editor --out changes.jsonl
+# In another terminal with the same environment, withdraw access
+"$MAGISTER_BIN" revoke --app Editor
 ```
 
 A watch stream starts with a complete baseline. Subsequent lines are ordered deltas or new snapshots after a reset. Use a new log filename each time. Omit --out for stdout. A snapshot file is replaced atomically. Use --subtree ID or --outline for compact views. Use MCP to retain references across requests.
@@ -74,7 +77,27 @@ A watch stream starts with a complete baseline. Subsequent lines are ordered del
 * **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The WinForms fixture uses pythonnet. The provider uses GDI for window capture.
 * **Linux** needs a running accessibility bus and PyGObject bindings for AT-SPI2. For StudioDemo install GTK 3 and Cairo bindings. On Debian use python3-gi, gir1.2-atspi-2.0, at-spi2-core, gir1.2-gtk-3.0 and python3-gi-cairo. Use the matching system Python or create a venv with --system-site-packages. For a known X11 window, Magister uses libxcb and libxcb-composite when available (Debian packages libxcb1 and libxcb-composite0). It uses python-xlib for window discovery and as a fallback when the native bindings cannot load. On Wayland, Magister queries Sway for each window or uses GDK's monitor scale when all outputs agree. Check `transform` and `unverified_scale` before relying on pixel coordinates.
 
-Live pixel inspection is limited to the isolated StudioDemo fixture. Its private test directory is trusted data. Do not point MAGISTER_FIXTURE at an untrusted publisher. The publisher sample is experimental and does not authenticate other processes.
+### Manage permissions
+
+Only the local CLI can issue, list or revoke grants. The six MCP tools cannot change them. Choose an alias of up to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. StudioDemo is reserved. The lifetime is 1–86,400 seconds, default 600. Revoke an existing alias before using it again, including after expiry. Replacing a grant never revives an old session. Magister rechecks the process start time, grant and expiry on reads, including cached MCP results. Previously exported data stays with its recipient.
+
+Keep the parent directory private and trusted. Magister creates the grant directory if absent. On Unix it requires owner-only access. On Windows use a normal desktop account and a private profile directory with restricted inherited permissions. Magister checks ownership and rejects reparse points. It does not audit every Windows access rule. Processes that can run commands as that user or edit the grant directory are trusted. Keep those capabilities separate from an untrusted agent.
+
+Setting `MAGISTER_GRANTS` disables the legacy `MAGISTER_APP` and `MAGISTER_PID` binding and the StudioDemo fixture path. Unset it for the original fixture exercises. Only use `MAGISTER_FIXTURE` with your own isolated test data.
+
+### Add window capture or publish UI data
+
+To add local OCR and detection, create a fresh grant with a decimal CGWindowID, HWND or X11 client XID belonging to the approved process. For example, replace both numbers and the rectangle below with the approved window and local physical pixel coordinates.
+
+```sh
+"$MAGISTER_BIN" grant --app Editor --pid 12345 --window 56789 --mask 20,40,160,32
+"$MAGISTER_BIN" snapshot --app Editor --outline
+"$MAGISTER_BIN" revoke --app Editor
+```
+
+Each optional `--mask x,y,width,height` blacks out pixels before recognition and suppresses overlapping or unlocated native labels, keys and values. Masks stay at fixed positions. Recheck them when content moves. Capture requires a single visible native window with verifiable ownership, scale and matching geometry. Sensitive controls, incomplete native evidence and ambiguous windows can prevent capture. Linux requires local X11, XRes 1.2, python-xlib and Composite. General Wayland window grants are refused because the portal source cannot yet be tied to the requested window. The separate StudioDemo portal test remains available.
+
+A cooperating app can instead expose a single surface with the [integration SDK](sdk/README.md). Use `grant --app Editor --pid 12345 --sdk /absolute/private/endpoint` for that surface alone. The SDK supports Python and a [C ABI with C++, Swift, C# and Node.js bindings](sdk/native/README.md). A publisher can send keyed edits and hide sensitive subtrees. This mode needs no screen capture. See [measured SDK latency](docs/Benchmarks.md#live-application-and-sdk-inspection).
 
 ### Inspect a custom canvas
 
@@ -84,7 +107,7 @@ For headless Linux tests, run `bash scripts/x11-session.sh python3 scripts/bench
 
 On Linux X11, `python3 scripts/verify_live.py canvas_cli` checks a cold StudioDemo snapshot before and after an edit. Each must contain both a native AT-SPI window and visual labels. The disposable canvas worker uses libatspi directly when available. Persistent and Wayland sessions still require PyGObject.
 
-For an explicitly granted Linux native application, an early worker disconnect or an unavailable AT-SPI target can trigger one fresh worker during open. Magister checks the PID and process start time around the retry. The original 15-second deadline still applies. MCP reports the reason in `startupRecovery` on a recovered session. Denied access, malformed responses, timeouts, open sessions, image imports and StudioDemo portal requests do not enter this retry path.
+For a Linux native application using the legacy environment binding, an early worker disconnect or an unavailable AT-SPI target can trigger one fresh worker during open. Magister checks the PID and process start time around the retry. The original 15-second deadline still applies. MCP reports the reason in `startupRecovery` on a recovered session. Denied access, malformed responses, timeouts, open sessions, image imports and StudioDemo portal requests do not enter this retry path.
 
 An application can register its PID before the first accessible window exists. On an unavailable first read, the native providers allow a short wait for recently launched targets. The opening traversal reports `windowRetries` when it waited. Opening a window does not imply that the renderer has finished publishing its controls. Request a snapshot with `refresh=true` for a new traversal. Linux applications reporting the Chromium AT-SPI toolkit report `polling` and use synchronous reads. On Windows, Chromium windows can use UI Automation notifications again.
 
@@ -98,7 +121,7 @@ To check a physical Linux GPU, run `python3 scripts/browser.py --gpu` from an ac
 
 On a noninteractive capture path, run `python scripts/bench.py complex large` or add `--load 3` to run three CPU competitors for the duration of the test. Avoid benchmarking on an interactive Wayland desktop. Each mode launches 30 cold sessions and one warm session, which can prompt separately.
 
-On Wayland, use a running [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), PipeWire and GStreamer. Debian packages include xdg-desktop-portal, a desktop-specific backend, pipewire, wireplumber, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base and gstreamer1.0-pipewire. Check `magister doctor` for `portalWindow`. Select **only the StudioDemo window** when prompted. Cancel if it is absent. StudioDemo paints two small random colour strips at opposite corners. Magister checks both before sending any crop to the models. This identifies the test surface inside a decorated or padded window stream. It checks the interiors of all 16 colour blocks at quarter-step stream scales. The returned scale maps logical units to captured pixels. It can differ from the desktop setting. General application capture remains disabled. A desktop with only monitor sharing returns `PORTAL_SOURCE_UNSUPPORTED`. See [qualification limits](PROGRESS.md) for the isolated Sway test.
+On Wayland, use a running [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), PipeWire and GStreamer. Debian packages include xdg-desktop-portal, a desktop-specific backend, pipewire, wireplumber, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base and gstreamer1.0-pipewire. Check `magister doctor` for `portalWindow`. Select **only the StudioDemo window** when prompted. Cancel if it is absent. StudioDemo paints two small random colour strips at opposite corners. Magister checks both before sending any crop to the models. This identifies the test surface inside a decorated or padded window stream. It checks the interiors of all 16 colour blocks at quarter-step stream scales. The returned scale maps logical units to captured pixels. It can differ from the desktop setting. General Wayland application capture remains disabled. A desktop with only monitor sharing returns `PORTAL_SOURCE_UNSUPPORTED`. See [qualification limits](PROGRESS.md) for the isolated Sway test.
 
 Run `python scripts/accuracy.py` with the vision environment and models configured to measure detector, localized OCR and labelled-button precision and recall. See [measurements and limitations](docs/Benchmarks.md) for the 512 and 640 pixel results.
 
@@ -116,7 +139,7 @@ On ARM64 Linux CPUs with `asimddp`, an [optional dot-product patch](docs/Benchma
 
 ## MCP over stdio
 
-Add this entry to a local client, replacing the executable, interpreter and PID. For image sessions set MAGISTER_IMAGE to the exact approved path and MAGISTER_MODELS to the model directory.
+Add this entry to a local client, replacing the executable, interpreter and grant directory. Issue a grant outside the client before opening the alias. For image sessions set MAGISTER_IMAGE to the exact approved path and MAGISTER_MODELS to the model directory.
 
 ```json
 {
@@ -126,8 +149,7 @@ Add this entry to a local client, replacing the executable, interpreter and PID.
       "args": ["mcp"],
       "env": {
         "MAGISTER_PYTHON": "/absolute/path/to/python",
-        "MAGISTER_APP": "Editor",
-        "MAGISTER_PID": "12345"
+        "MAGISTER_GRANTS": "/absolute/private/grant-directory"
       }
     }
   }

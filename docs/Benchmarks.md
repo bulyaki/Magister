@@ -2,6 +2,20 @@
 
 25 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
+## Live application and SDK inspection
+
+Run `python sdk/bench.py` with `MAGISTER_BIN` and `MAGISTER_PYTHON` pointing to the release and its interpreter. A Python publisher grants a private 1,000-button surface to a separate MCP process. Each of 50 consecutive updates renames one button. The test requires one delta containing the new label on every read and checks the final revision. Times are in milliseconds, using nearest rank.
+
+| Desktop | One MCP open | Publisher update p50 / p95 / max | MCP changes p50 / p95 / max |
+| --- | ---: | ---: | ---: |
+| macOS ARM64 | 53.36 | 2.28 / 3.14 / 4.12 | 10.22 / 12.30 / 18.56 |
+| Windows x64 | 83.36 | 2.11 / 3.07 / 3.40 | 12.01 / 13.63 / 14.26 |
+| Debian 13 ARM64 VM | 38.83 | 2.09 / 3.71 / 4.51 | 12.57 / 22.66 / 46.95 |
+
+Open starts after grant creation and MCP initialization. Update measures the synchronous publisher call. Changes measures the following request through receipt of the response line, including the provider refresh and permission checks. The measurements exclude client JSON decoding, time spent waiting for a poll and any GUI dispatch. No artificial CPU competitors ran. The earlier implementation validated the entire tree again after every edit and copied it again for redaction. Earlier changes p95 values were 31.46, 15.30 and 94.08 ms respectively. Host load varied between runs, so these are separate observations rather than a controlled speedup estimate.
+
+To exercise a real window, run `python scripts/verify_granted.py native capture sdk applications` in a dedicated graphical session with the models and desktop dependencies installed. The first three cases use StudioDemo as a target with no fixture access in the inspector. The last case opens two fresh unmodified programs. Native inspection matched all 17 expected controls on Mac, five on Windows and nine on Linux before and after refresh, with stable IDs. Live OCR and selective masking were tested separately on the dedicated canvas. Linux used Xvfb and AT-SPI. No Wayland or physical Linux GPU results are implied.
+
 ## Linux cold inspection under contention
 
 ### Four competitors on four virtual CPUs

@@ -63,12 +63,17 @@ impl Inspector {
             let mut slot = self.slot.lock().unwrap();
             let s = slot.as_mut().context("SESSION_CLOSED")?;
             ensure!(s.store.read()?.session == id, "WRONG_SESSION");
-            // A cached tree still contains pixels interpreted under a grant.
-            // Retire the session on grant loss, including during a refresh.
-            let result = s.check_portal().and_then(|()| f(s));
-            if result.is_err() && s.portal() && s.check_portal().is_err() {
+            // The worker checks access before acquisition. Also check before
+            // releasing any result, even a cached lookup or a stale revision.
+            let result = f(s);
+            if s.store.read().is_err() {
+                *slot = None;
+                return result;
+            }
+            if let Err(error) = s.check_access() {
                 s.store.close();
                 *slot = None;
+                return Err(error);
             }
             result
         })())
@@ -87,7 +92,8 @@ impl Inspector {
                 (None, Some(i)) => granted_image(&i)?,
                 _ => anyhow::bail!("ONE_TARGET_REQUIRED"),
             };
-            let s = Session::open(target)?;
+            let mut s = Session::open(target)?;
+            s.check_access()?;
             let status = s.status()?;
             *slot = Some(s);
             Ok(status)

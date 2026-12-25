@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 base = Path(os.environ['MAGISTER_FIXTURE'])
@@ -22,10 +23,21 @@ if (sys.platform == 'linux' and mode == 'canvas' and os.getenv('WAYLAND_DISPLAY'
     border = os.urandom(48)
 labels = ['Export', 'Project JSON']
 boxes = [(50, 40, 210, 56), (50, 115, 280, 56)]
+publisher = None
+if mode == 'sdk' and os.getenv('MAGISTER_DEMO_SDK'):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'sdk'/'python'))
+    from magister_sdk import Publisher
+    publisher = Publisher(os.environ['MAGISTER_DEMO_SDK'])
+    heartbeat = time.monotonic()
+    menu_instance = 0
+    private_label = 'Private demo'
+    private_box = (50, 190, 280, 56)
 
 
 def controls():
     yield from zip(labels[:1+opened], boxes)
+    if publisher:
+        yield private_label, private_box
     if complex_scene:
         yield 'Validate', (50, 200, 210, 56)
     if large:
@@ -67,18 +79,35 @@ def publish(handle, scale=1):
                  box=[round(v*scale) for v in box], enabled=True, visible=True,
                  **({'expanded': opened} if i == 0 else {}))
             for i, box in enumerate(boxes) if i == 0 or opened]
+        if publisher:
+            # Model the custom-drawn surface in physical window pixels. Never
+            # reuse a retired menu key when creating the menu a second time.
+            nodes = [dict(item) for item in data['items']]
+            if opened:
+                nodes[1]['key'] = f'export.project.{menu_instance}'
+            nodes.append(dict(key='private.demo', name=private_label, role='text',
+                              box=[round(v*scale) for v in private_box],
+                              visible=True, sensitive=True))
+            publisher.seed(data['size'], nodes)
     tmp = base / 'seed.tmp'
     tmp.write_text(json.dumps(data), encoding='utf8')
     tmp.replace(base / 'surface.json')
 
 
 def signal():
-    global opened
+    global opened, heartbeat, menu_instance
     if (base/'stop').exists():
+        if publisher:
+            publisher.close()
         sys.exit()
+    if publisher and time.monotonic()-heartbeat >= 10:
+        publisher.heartbeat()
+        heartbeat = time.monotonic()
     value = (base/'open').exists()
     if value != opened:
         opened = value
+        if publisher and opened:
+            menu_instance += 1
         return True
     return False
 
@@ -116,6 +145,8 @@ if sys.platform == 'darwin':
 
         def poll_(self, timer):
             if (base/'stop').exists():
+                if publisher:
+                    publisher.close()
                 A.NSApp.stop_(None)
                 A.NSApp.abortModal()
                 os._exit(0)
@@ -238,6 +269,8 @@ elif sys.platform == 'win32':
 
     def tick(sender, event):
         if (base/'stop').exists():
+            if publisher:
+                publisher.close()
             window.Close()
         elif buttons and rename():
             buttons[0].Text = 'Save copy'

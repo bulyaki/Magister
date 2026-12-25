@@ -76,6 +76,13 @@ impl Worker {
             ("geometry", include_str!("../platform/geometry.py")),
             ("branches", include_str!("../platform/branches.py")),
             ("worker", include_str!("../platform/worker.py")),
+            ("grants", include_str!("../platform/grants.py")),
+            ("live", include_str!("../platform/live.py")),
+            ("publisher", include_str!("../platform/publisher.py")),
+            (
+                "magister_sdk",
+                include_str!("../sdk/python/magister_sdk.py"),
+            ),
             ("vision", include_str!("../platform/vision.py")),
             ("macos", include_str!("../platform/macos.py")),
             ("windows", include_str!("../platform/windows.py")),
@@ -184,6 +191,7 @@ impl Worker {
 fn native_process(target: &Value) -> Option<(u32, u64)> {
     let app = target.get("app")?.as_str()?;
     if !cfg!(target_os = "linux")
+        || std::env::var_os("MAGISTER_GRANTS").is_some()
         || app == "StudioDemo"
         || app != std::env::var("MAGISTER_APP").ok()?
     {
@@ -207,6 +215,7 @@ pub struct Session {
     notifications: u64,
     traversal: Value,
     startup_recovery: Option<String>,
+    grant: Option<Value>,
 }
 fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Result<Snapshot> {
     ensure!(v.is_object(), "INVALID_PROVIDER_RESPONSE");
@@ -272,14 +281,18 @@ impl Session {
             notifications: 0,
             traversal: r["traversal"].take(),
             startup_recovery,
+            grant: r.get("grant").cloned(),
             times,
         })
     }
-    pub fn portal(&self) -> bool {
-        self.store.transform()["capture"] == "portal"
-    }
-    pub fn check_portal(&mut self) -> Result<()> {
-        if self.portal() {
+    pub fn check_access(&mut self) -> Result<()> {
+        if self.grant.is_some() {
+            let worker = self.worker.as_mut().context("GRANT_REVOKED")?;
+            ensure!(
+                worker.request(&json!({"checkGrant":true}))?["granted"] == true,
+                "GRANT_REVOKED"
+            );
+        } else if self.store.transform()["capture"] == "portal" {
             let worker = self.worker.as_mut().context("PORTAL_CLOSED")?;
             ensure!(
                 worker.request(&json!({"checkPortal":true}))?["granted"] == true,
@@ -289,6 +302,15 @@ impl Session {
         Ok(())
     }
     pub fn refresh(&mut self, fresh: bool) -> Result<()> {
+        let result = self.observe(fresh);
+        // A failed observation may signal newly protected content. The
+        // previous grant-bound tree must no longer be available from cache.
+        if self.grant.is_some() && result.is_err() {
+            self.store.close();
+        }
+        result
+    }
+    fn observe(&mut self, fresh: bool) -> Result<()> {
         let Some(w) = self.worker.as_mut() else {
             return Ok(());
         };
@@ -333,6 +355,9 @@ impl Session {
             "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications,"traversal":self.traversal});
         if let Some(reason) = &self.startup_recovery {
             status["startupRecovery"] = reason.as_str().into();
+        }
+        if let Some(grant) = &self.grant {
+            status["grant"] = grant.clone();
         }
         Ok(status)
     }

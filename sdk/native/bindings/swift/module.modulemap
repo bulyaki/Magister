@@ -1,0 +1,5 @@
+module CMagister {
+    header "../../magister_sdk.h"
+    link "magister_sdk"
+    export *
+}

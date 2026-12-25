@@ -31,6 +31,32 @@ struct Output {
 enum Cmd {
     /// Probe local platform and model availability without capturing.
     Doctor,
+    /// Authorize a running process in the local MAGISTER_GRANTS directory.
+    Grant {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        pid: u32,
+        /// Lifetime in seconds.
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u32).range(1..=86400))]
+        ttl: u32,
+        /// Additionally permit capture of this window ID (decimal).
+        #[arg(long, conflicts_with = "sdk")]
+        window: Option<u64>,
+        /// Black out a window-local pixel rectangle before inference. Repeatable.
+        #[arg(long, requires = "window", value_name = "X,Y,W,H", value_parser = rectangle)]
+        mask: Vec<[u32; 4]>,
+        /// Read the authenticated publisher at this absolute directory instead.
+        #[arg(long)]
+        sdk: Option<String>,
+    },
+    /// List local approvals without reading any application.
+    Grants,
+    /// Withdraw a local approval, including access to cached revisions.
+    Revoke {
+        #[arg(long)]
+        app: String,
+    },
     /// Inspect one approved process.
     Snapshot {
         #[arg(long)]
@@ -58,6 +84,24 @@ enum Cmd {
     /// Run the read-only MCP server over stdio.
     Mcp,
 }
+fn rectangle(s: &str) -> Result<[u32; 4], &'static str> {
+    let mut fields = s.split(',');
+    let mut rect = [0; 4];
+    for v in &mut rect {
+        *v = fields
+            .next()
+            .and_then(|x| x.parse().ok())
+            .ok_or("expected X,Y,W,H")?;
+    }
+    if fields.next().is_some() || rect[2] == 0 || rect[3] == 0 {
+        return Err("expected X,Y,W,H with positive dimensions");
+    }
+    Ok(rect)
+}
+fn manage(request: Value) -> Result<()> {
+    let reply = Worker::new()?.request(&json!({"manage":request}))?;
+    write(&serde_json::to_vec(&reply)?, None)
+}
 fn write(data: &[u8], path: Option<&Path>) -> Result<()> {
     if let Some(p) = path {
         let mut tmp = tempfile::NamedTempFile::new_in(p.parent().unwrap_or(Path::new(".")))?;
@@ -73,7 +117,8 @@ fn write(data: &[u8], path: Option<&Path>) -> Result<()> {
 }
 fn snapshot(mut target: Value, out: Output) -> Result<()> {
     target["oneShot"] = true.into();
-    let session = Session::open(target)?;
+    let mut session = Session::open(target)?;
+    session.check_access()?;
     if out.outline || out.subtree.is_some() {
         write(
             &serde_json::to_vec(&session.view(out.outline, out.subtree.as_deref())?)?,
@@ -95,6 +140,18 @@ fn run() -> Result<()> {
         e.exit()
     });
     match cli.command {
+        Cmd::Grant {
+            app,
+            pid,
+            ttl,
+            window,
+            mask,
+            sdk,
+        } => manage(json!({
+            "op":"grant", "app":app, "pid":pid, "ttl":ttl, "window":window, "masks":mask, "sdk":sdk
+        })),
+        Cmd::Grants => manage(json!({"op":"list"})),
+        Cmd::Revoke { app } => manage(json!({"op":"revoke","app":app})),
         Cmd::Doctor => write(
             &serde_json::to_vec(&Worker::new()?.request(&json!({"doctor":true}))?)?,
             None,
@@ -124,6 +181,7 @@ fn run() -> Result<()> {
             loop {
                 let next = s.store.read()?.rev;
                 if from != next {
+                    s.check_access()?;
                     let c = s.store.changes(from)?;
                     if let Some(deltas) = c["deltas"].as_array() {
                         for d in deltas {
@@ -142,7 +200,7 @@ fn run() -> Result<()> {
                 }
                 std::thread::sleep(Duration::from_millis(interval_ms.clamp(20, 5000)));
                 if let Err(e) = s.refresh(false)
-                    && e.to_string() != "STALE_FRAME"
+                    && (e.to_string() != "STALE_FRAME" || s.store.read().is_err())
                 {
                     return Err(e);
                 }

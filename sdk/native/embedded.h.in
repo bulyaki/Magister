@@ -1,0 +1,2 @@
+static constexpr char python_executable[] = R"mgi(@Python3_EXECUTABLE@)mgi";
+static constexpr char publisher_source[] = R"mgi(@publisher_source@)mgi";

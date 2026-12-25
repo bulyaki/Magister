@@ -127,6 +127,36 @@ def sanitize(n, secret=False):
         sanitize(child, n['sensitive'])
 
 
+class PublishedSurface:
+    """An SDK grant authorizes only the application-supplied surface."""
+    notifications = 0
+    transform = dict(origin=None, scale=1)
+
+    def __init__(self, grant):
+        from publisher import Client
+        self.client = Client(grant.sdk, grant.pid, grant.pin)
+
+    def native(self, partial):
+        frame = self.client.read()
+        self.traversal = dict(publisherSequence=frame['sequence'])
+        return [dict(role='window', sources=['sdk'], identity='published',
+                     box=[0, 0, *frame['size']], children=frame['children'])], []
+
+
+def mask_surface(image, surface, masks):
+    # Redact before any resize, OCR, detector or frame fingerprint. Suppress
+    # overlapping native labels too, including unlocated and aggregate labels.
+    from vision import overlap
+    for x, y, w, h in masks:
+        if x+w > image.width or y+h > image.height:
+            raise RuntimeError('MASK_OUT_OF_BOUNDS')
+        image.paste((0, 0, 0), (x, y, x+w, y+h))
+    for n in walk([surface]):
+        if not n.get('box') or any(overlap(n['box'], mask) for mask in masks):
+            for field in ('name', 'value', 'key'):
+                n.pop(field, None)
+
+
 class Session:
     def __init__(self):
         self.target = self.info = self.engine = self.last = None
@@ -135,6 +165,21 @@ class Session:
         self.poll = self.full = 0
         self.visual = {}
         self.loading = None
+        self.grant = None
+
+    def check_grant(self):
+        if not self.grant:
+            raise RuntimeError('TARGET_NOT_GRANTED')
+        self.grant.check()
+        if self.grant.sdk:
+            self.target.client.check()
+        elif self.grant.window:
+            import live
+            live.check(self.target)
+        elif sys.platform == 'darwin':
+            import macos
+            if not macos.ax.magister_trusted():
+                raise RuntimeError('NATIVE_UNAVAILABLE')
 
     def identify(self, root):
         nodes = list(walk([root]))
@@ -156,6 +201,9 @@ class Session:
         self.ids = identities
 
     def observe(self, request):
+        if request.get('checkGrant'):
+            self.check_grant()
+            return dict(granted=True)
         if request.get('checkPortal'):
             if not self.target or not getattr(self.target, 'stream', None):
                 raise RuntimeError('PORTAL_CLOSED')
@@ -176,14 +224,25 @@ class Session:
             root = dict(role='image', sources=['system'], identity='image', children=[])
         else:
             app = request['app']
-            fixture = app == 'StudioDemo' and 'MAGISTER_FIXTURE' in os.environ
-            if fixture:
+            # A configured registry is authoritative. Never fall through to
+            # a legacy environment binding after expiry, rejection or revoke.
+            if 'MAGISTER_GRANTS' in os.environ:
+                from grants import Grant
+                if self.grant is None:
+                    self.grant = Grant(app)
+                elif self.grant.public()['app'] != app:
+                    raise RuntimeError('TARGET_CHANGED')
+                self.grant.check()
+                info = dict(pid=self.grant.pid, mode='native', sequence=1,
+                            handle=self.grant.window, liveCapture=bool(self.grant.window))
+            elif app == 'StudioDemo' and 'MAGISTER_FIXTURE' in os.environ:
+                fixture = True
                 info = seed()
             elif app == os.environ.get('MAGISTER_APP') and os.environ.get('MAGISTER_PID'):
                 info = dict(pid=int(os.environ['MAGISTER_PID']), mode='native', sequence=1)
             else:
                 raise RuntimeError('TARGET_NOT_GRANTED')
-            if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
+            if (info['mode'] == 'canvas' or info.get('liveCapture')) and self.engine is None and self.loading is None:
                 # Xlib imports its transport dynamically while the loader
                 # threads resolve the installed model bindings. Finish the
                 # importlib bootstrap before any of those concurrent imports.
@@ -207,7 +266,10 @@ class Session:
                     pool = ThreadPoolExecutor(max_workers=2,
                                               initializer=foreground_inference if foreground else None)
                     self.loading = (pool.submit(load_ocr), pool.submit(load_detector), pool)
-            if not self.target:
+            if self.grant and self.grant.sdk and not self.target:
+                self.target = PublishedSurface(self.grant)
+                self.info = info
+            elif not self.target:
                 api = platform_api()
                 if sys.platform == 'linux' and request.get('oneShot'):
                     self.target = api.Target(info, single=True)
@@ -219,14 +281,14 @@ class Session:
             dirty = False
             if self.last and hasattr(self.target, 'pump'):
                 dirty = self.target.pump()
-                if (not request.get('fresh') and info == self.info and not dirty
+                if (not self.grant and not request.get('fresh') and info == self.info and not dirty
                         and clock()-self.poll < .2):
                     return dict(unchanged=True, notifications=self.target.notifications)
             t = clock()
             # Events are hints. Forced refreshes and a periodic full traversal
             # bound staleness even under a continuous stream of partial updates.
             partial = bool(dirty and not request.get('fresh') and t-self.full < 1
-                           and info['mode'] == 'native' and self.info == info)
+                           and info['mode'] == 'native' and not info.get('liveCapture') and self.info == info)
             last_full = self.full
             self.poll = self.full = 0  # a failed observation must never enable reuse
             native, problems = self.target.native(partial)
@@ -238,13 +300,27 @@ class Session:
             if not fixture and not native:
                 raise RuntimeError('NATIVE_UNAVAILABLE')
             root = dict(role='application', name=app, sources=['system'], identity='app', children=native)
-            if fixture:
+            if info.get('liveCapture'):
+                import live
+                if any(n.get('sensitive') for n in walk(native)):
+                    raise RuntimeError('CAPTURE_REDACTED')
+                if set(problems) - {'polling'}:
+                    raise RuntimeError('CAPTURE_DENIED')
+                self.grant.check()
+                t = clock()
+                image, transform = live.capture(self.target, native)
+                if self.grant.masks:
+                    mask_surface(image, native[0], self.grant.masks)
+                    issues.append('capture_redacted')
+                times['capture'] = (clock()-t)*1000
+                issues += ['inferred_hierarchy', 'visual_fallback']
+            elif fixture:
                 if len(native) > 1:
                     raise RuntimeError('AMBIGUOUS_WINDOW')
                 if not native:
                     native.append(dict(role='window', sources=['system'], identity='surface', children=[]))
                 surface = native[0]
-                # Only the dedicated, non-secret test surface has a pixel grant.
+                # Legacy fixture metadata is never used by a registry grant.
                 if info['mode'] == 'sdk':
                     for item in info['items']:
                         node = {k: item[k] for k in ('key', 'name', 'role', 'enabled', 'expanded', 'visible', 'box', 'sensitive') if k in item}
@@ -273,7 +349,7 @@ class Session:
                 self.engine = vision.Engine(self.loading)
                 self.loading = None
             retain = not request.get('oneShot')
-            nodes, metrics = self.engine.inspect(image, adaptive=fixture,
+            nodes, metrics = self.engine.inspect(image, adaptive=bool(info),
                                                  scale=transform.get('scale', 1), cache=retain)
             if self.engine.method != 'onnx':
                 issues.append(self.engine.method)
@@ -353,10 +429,15 @@ class Session:
         traversal = getattr(self.target, 'traversal', None)
         if info:
             self.poll, self.full = start, last_full
+        if self.grant:
+            self.check_grant()
         if snap == self.last and transform == getattr(self, 'transform', None):
             return dict(unchanged=True, timings=times, notifications=notifications, traversal=traversal)
         self.last, self.transform = snap, transform
-        return dict(snapshot=snap, transform=transform, timings=times, notifications=notifications, traversal=traversal)
+        result = dict(snapshot=snap, transform=transform, timings=times, notifications=notifications, traversal=traversal)
+        if self.grant:
+            result['grant'] = self.grant.public()
+        return result
 
 
 if __name__ == '__main__':
@@ -364,7 +445,11 @@ if __name__ == '__main__':
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            response = doctor() if 'doctor' in request else session.observe(request)
+            if 'manage' in request:
+                from grants import manage
+                response = manage(request['manage'])
+            else:
+                response = doctor() if 'doctor' in request else session.observe(request)
             print(json.dumps(response, allow_nan=False, separators=(',', ':')), flush=True)
         except Exception as error:
             if os.getenv('MAGISTER_FIXTURE_DEBUG') and os.getenv('MAGISTER_FIXTURE'):
