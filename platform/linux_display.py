@@ -103,7 +103,18 @@ def x11_client(pid, handle, *, capture=False):
         raise
 
 
+def xcb_transport():
+    try:
+        import linux_xcb
+        return linux_xcb
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
 def x11_capture(pid, handle):
+    transport = xcb_transport()
+    if transport:
+        return transport.read(pid, handle, pixels=True)
     from Xlib import X
     from Xlib.protocol import request
     from Xlib.ext import composite
@@ -133,6 +144,12 @@ def x11_scale(pid, handle, logical):
     # GTK exposes logical coordinates over AT-SPI. Compare the actual client
     # pixel size on both axes, never the dimensions of a WM decoration.
     if not logical or min(logical) <= 0:
+        return None
+    if handle and (transport := xcb_transport()):
+        width, height = transport.read(pid, handle, pixels=False)
+        scale = width/logical[0]
+        if .25 <= scale <= 8 and abs(height-scale*logical[1]) <= 1:
+            return dict(origin=None, scale=scale, scaleSource='x11')
         return None
     try:
         from Xlib import error, Xatom

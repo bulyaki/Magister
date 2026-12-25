@@ -1,4 +1,9 @@
-"""Check an isolated multi-process Chromium application through the browser PID."""
+"""Check an isolated Chromium application.
+
+--early probes the first renderer. --navigate deliberately changes documents
+after open so the initial accessibility tree cannot already have the buttons.
+"""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +15,8 @@ from exercise import locate, replay
 from verify_live import check_controls
 
 gpu = '--gpu' in sys.argv
+navigate = '--navigate' in sys.argv
+early = '--early' in sys.argv or (navigate and sys.platform == 'linux')
 
 
 def renderer(pid):
@@ -53,23 +60,57 @@ def linux_gpu(renderer_name):
                        f'Bound display adapters: {adapters}')
 
 
-def inspect(browser, base):
-    assert browser.poll() is None and renderer(browser.pid), 'no separate renderer'
+def inspect(browser, base, started, rendered):
+    assert browser.poll() is None and (early or renderer(browser.pid)), 'no separate renderer'
     os.environ.update(MAGISTER_APP='BrowserTest', MAGISTER_PID=str(browser.pid))
     c = Client()
     try:
-        opened = c.call('open', app='BrowserTest')
-        if 'startupRecovery' in opened:
-            print('Native startup recovered once after', opened['startupRecovery'], flush=True)
+        labels = ['Keep selection', 'Prepare package']+[f'Channel {i}' for i in range(1, 65)]
+        source = dict(darwin='ax', win32='uia', linux='atspi')[sys.platform]
+        timing = dict(rendererMs=round(1000*(rendered-started)), early=early, navigate=navigate)
+        opening = time.monotonic()
+        reply = c.request('tools/call', dict(name='magister_open', arguments=dict(app='BrowserTest')))
+        timing.update(openMs=round(1000*(time.monotonic()-opening)))
+        opened = reply['structuredContent']
+        assert json.loads(reply['content'][0]['text']) == opened
+        if reply.get('isError'):
+            print('Browser startup', json.dumps(dict(timing, error=opened['error'])), flush=True)
+            raise AssertionError(opened['error'])
+        timing['recovery'] = opened.get('startupRecovery')
         sid = opened['session']
-        before = c.call('snapshot', session=sid, refresh=True)
+        # Read the actual opening revision before forcing a fresh traversal.
+        # A renderer process can exist before its controls reach accessibility.
+        def count(tree):
+            assert not tree['capabilities']['capture']
+            if sys.platform == 'linux':
+                assert 'polling' in tree['issues'], 'Chromium polling fallback not reported'
+            nodes, _ = replay.index(tree)
+            names = {n.get('name') for n in nodes.values()
+                     if n['role'] == 'button' and source in n['sources'] and not n['sensitive']}
+            return len(names.intersection(labels))
+
+        timing['atOpen'] = count(c.call('snapshot', session=sid))
+        if navigate:
+            assert timing['atOpen'] == 0
+            signal(base/'navigate.svg')
+        deadline = time.monotonic()+3
+        reads = 0
+        while True:
+            before = c.call('snapshot', session=sid, refresh=True)
+            reads += 1
+            found = count(before)
+            if found == len(labels) or not (early or navigate) or time.monotonic() >= deadline:
+                break
+            time.sleep(.05)
+        timing.update(reads=reads, afterRefresh=found, elapsedMs=round(1000*(time.monotonic()-started)))
+        print('Browser startup', json.dumps(timing), flush=True)
+        assert found == len(labels), 'Renderer controls incomplete after startup'
         nodes, _ = replay.index(before)
         print('Browser with renderer', sys.platform, len(nodes), 'nodes', before['issues'], flush=True)
         assert not before['capabilities']['capture']
-        source = dict(darwin='ax', win32='uia', linux='atspi')[sys.platform]
         if gpu:
-            labels = [n.get('name','') or '' for n in nodes.values() if n['role'] == 'button']
-            devices = [name[4:] for name in labels if name.startswith('GPU ')]
+            names = [n.get('name','') or '' for n in nodes.values() if n['role'] == 'button']
+            devices = [name[4:] for name in names if name.startswith('GPU ')]
             assert len(devices) == 1, 'no renderer label'
             device = devices[0].lower()
             print('WebGL renderer', devices[0], flush=True)
@@ -81,14 +122,13 @@ def inspect(browser, base):
             else:
                 assert any(k in device for k in ('apple m','nvidia','radeon','intel','geforce'))
         assert not locate(before, 'Package ready') and not locate(before, 'Hidden control')
-        (base/'ready.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
+        signal(base/'ready.svg')
         for _ in range(16):
             time.sleep(.25)
             delta = c.call('changes', session=sid, **{'from': before['rev']})
             after = c.call('snapshot', session=sid)
             if locate(after, 'Package ready'):
                 break
-        labels = ['Keep selection', 'Prepare package']+[f'Channel {i}' for i in range(1, 65)]
         first, last = check_controls('Chromium WebGL' if gpu else 'Chromium', source, before, after,
                                      dict.fromkeys(labels, 'button'), {'Prepare package': 'Package ready'})
         for controls in (first, last):
@@ -107,6 +147,10 @@ def inspect(browser, base):
         c.call('close', session=sid)
     finally:
         c.stop()
+
+
+def signal(path):
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
 
 
 def run():
@@ -154,21 +198,36 @@ def run():
         };
         const timer=setInterval(()=>probe.src='ready.svg?'+Date.now(),200);
         </script>""")
+        if navigate:
+            page = base/'start.html'
+            page.write_text("""<!doctype html><title>Starting</title><p>Loading</p><script>
+            const probe = new Image();
+            probe.onload = () => location.replace('index.html'+location.hash);
+            const check = () => probe.src='navigate.svg?'+Date.now();
+            probe.onerror = () => setTimeout(check, 50);
+            check();
+            </script>""")
         flags = ['--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                  '--disable-extensions', '--disable-sync', '--force-renderer-accessibility',
                  '--user-data-dir='+str(base/'profile'), '--app='+page.as_uri()+('#gpu' if gpu else '')]
         if sys.platform == 'linux':
             flags.append('--ozone-platform='+('wayland' if os.getenv('WAYLAND_DISPLAY') else 'x11'))
+        started = time.monotonic()
         with subprocess.Popen([exe, *flags], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as browser:
             try:
-                for _ in range(30):
+                deadline = started+12
+                while time.monotonic() < deadline:
                     if browser.poll() is not None:
                         raise RuntimeError(f'browser exited with {browser.returncode}')
-                    time.sleep(.4)
+                    time.sleep(.04 if early else .4)
                     if renderer(browser.pid):
                         break
-                time.sleep(1.5)
-                inspect(browser, base)
+                else:
+                    raise RuntimeError('no separate renderer')
+                rendered = time.monotonic()
+                if not early:
+                    time.sleep(1.5)
+                inspect(browser, base, started, rendered)
             finally:
                 if browser.poll() is None:
                     browser.terminate()

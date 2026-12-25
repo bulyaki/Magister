@@ -4,6 +4,15 @@
 set -euo pipefail
 runtime=$(mktemp -d /tmp/magister-x11.XXXXXXXX)
 cleanup() {
+    # Portal activation can finish between mountpoint and rm during a short
+    # browser test. Recheck our own temporary mount after the bus exits.
+    for attempt in 1 2 3; do
+        if mountpoint -q "$runtime/doc"; then
+            fusermount3 -u "$runtime/doc" 2>/dev/null || { sleep .1; continue; }
+        fi
+        rm -rf --one-file-system -- "$runtime" 2>/dev/null && return 0
+        sleep .1
+    done
     if mountpoint -q "$runtime/doc"; then
         fusermount3 -u "$runtime/doc" || return
     fi

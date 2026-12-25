@@ -85,6 +85,7 @@ impl Worker {
             ),
             ("linux_atspi", include_str!("../platform/linux_atspi.py")),
             ("linux_ocr", include_str!("../platform/linux_ocr.py")),
+            ("linux_xcb", include_str!("../platform/linux_xcb.py")),
             ("wayland", include_str!("../platform/wayland.py")),
             ("linux", include_str!("../platform/linux.py")),
         ] {

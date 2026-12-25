@@ -61,10 +61,21 @@ class Target:
                      if (obj := desk.get_child_at_index(i)) and obj.get_process_id() == self.pid]
         self.dirty = True
         self.events = False
+        self.chromium = False
         # Paint changes have no AT-SPI event. Re-read this surface on the
         # bounded poll interval and keep the portal on its own event loop.
         if self.portal_canvas or self.single:
             return
+        # Chromium can replace the entire renderer tree during startup or
+        # navigation. libatspi has crashed while dispatching the old document's
+        # events. Use the worker's bounded polling path for this toolkit only.
+        for app in self.apps:
+            try:
+                if (app.get_toolkit_name() or '').casefold() == 'chromium':
+                    self.chromium = True
+                    return
+            except (AttributeError, GLib.Error):
+                pass
         self.listener = Atspi.EventListener.new(self.changed, None)
         for app in self.apps:
             try:
@@ -103,6 +114,16 @@ class Target:
             raise RuntimeError('INVALID_SCALE')
         return self.transform != previous
 
+    def identity(self, obj):
+        if not self.chromium:
+            return ('atspi', obj)
+        # Proxies belong to the current document. Retaining them across
+        # navigation can release defunct GObjects during ID reconciliation.
+        app = obj.app
+        if app and app.bus_name and obj.path:
+            return ('atspi', app.bus_name, obj.path)
+        return None
+
     def changed(self, event, *_):
         if len(self.pending)+len(self.bounds) >= 256 or not event.source or 'defunct' in event.type:
             self.pending.add(None)
@@ -114,7 +135,7 @@ class Target:
         self.dirty = True
 
     def pump(self):
-        if self.single:
+        if self.single or self.chromium:
             return False
         if self.portal_canvas:
             if self.stream:
@@ -162,7 +183,7 @@ class Target:
                            'label': 'text', 'menu': 'menu'}.get(role, 'unknown'),
                      enabled=state.contains(self.atspi.StateType.ENABLED),
                      visible=state.contains(self.atspi.StateType.SHOWING), sensitive=private,
-                     identity=('atspi', el), sources=['atspi'], children=[])
+                     identity=self.identity(el), sources=['atspi'], children=[])
             if not depth:
                 scale = self.scales[len(origins)] if len(self.scales) > 1 else self.scale
             if el.get_component_iface():

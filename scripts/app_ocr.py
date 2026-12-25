@@ -16,6 +16,7 @@ import time
 DOCUMENT = ('Render preview', 'Project settings', 'Save a copy', 'Export selection',
             'Audio output', 'Window layout', 'Open recent', 'Close project')
 DIALOG = ('Check preview', 'Keep preview', 'Discard preview')
+PROMPT = ('Save the', 'current project', 'before closing')
 
 
 def wrapped(label, lines):
@@ -71,10 +72,13 @@ def measure():
     base = Path.home()
     document = base/'Sample.txt'
     document.write_text('\n\n'.join(DOCUMENT)+'\n', encoding='utf-8')
-    dialog = ['zenity', '--question', '--title=Compatibility', '--text='+DIALOG[0],
-              '--ok-label='+DIALOG[1], '--cancel-label='+DIALOG[2]]
+    question = ['zenity', '--question', '--title=Compatibility',
+                '--ok-label='+DIALOG[1], '--cancel-label='+DIALOG[2]]
+    dialog = question+['--text='+DIALOG[0]]
+    three = question+['--text='+'\n'.join(PROMPT), '--width=480']
     cases = [('document', ['mousepad', '--disable-server', document], DOCUMENT),
-             ('default', dialog, DIALOG), ('wide', dialog+['--width=480'], DIALOG)]
+             ('default', dialog, DIALOG), ('wide', dialog+['--width=480'], DIALOG),
+             ('three-line', three, (' '.join(PROMPT), *DIALOG[1:]))]
     for scale in (1, 2):
         for layout, command, expected in cases:
             with subprocess.Popen(command, env=dict(os.environ, GDK_SCALE=str(scale))) as app:
@@ -94,6 +98,13 @@ def measure():
             lines = [(n['name'], n['box']) for n in nodes.values()
                      if 'ocr' in n['sources'] and n.get('box') and n.get('name') and not n['sensitive']]
             names = Counter(text for text, _ in lines)
+            if layout == 'three-line' and names[expected[0]] == 1:
+                # Only credit one grouped caption retaining each line and its box.
+                names[expected[0]] = sum(
+                    n.get('name') == expected[0] and 'ocr' in n['sources']
+                    and tuple(c.get('name') for c in n['children']
+                              if c.get('box') and 'ocr' in c['sources']) == PROMPT
+                    for n in nodes.values())
             print(json.dumps(dict(app=command[0], layout=layout, scale=scale, pixels=image.size,
                                   expected=len(expected), matched=sum(names[s] == 1 for s in expected),
                                   missing=[s for s in expected if not names[s]],

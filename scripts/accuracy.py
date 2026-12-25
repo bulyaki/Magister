@@ -224,6 +224,60 @@ def multiline(session):
     return results
 
 
+def columns(session):
+    """Interleaved columns, punctuation, a rule and independent menu actions."""
+    engine = vision.Engine()
+    engine.session = session
+    captions = [(50, 30, ('Select an', 'output file', 'to continue.')),
+                (415, 30, ('Save the', 'current project', 'before closing')),
+                (50, 148, ('Destination:', 'Project Files')),
+                (415, 148, ('When ready,', 'press start.'))]
+    independent = [(50, 255, ('Export', 'selection')), (415, 255, ('Copy', 'Paste'))]
+    results = {}
+    for theme, paper, ink in [('light', '#f4f6fa', '#182541'), ('dark', '#181920', '#f1f6ff')]:
+        for scale in (1, 2):
+            image = Image.new('RGB', (780*scale, 360*scale), paper)
+            draw = ImageDraw.Draw(image)
+            font = ImageFont.truetype(FONT, 20*scale)
+            for x, y, lines in captions+independent:
+                for i, line in enumerate(lines):
+                    draw.text((x*scale, (y+23*i)*scale), line, font=font, fill=ink, anchor='lt')
+            draw.line((30*scale, 275*scale, 250*scale, 275*scale), fill='#7888a5', width=scale)
+            tree, _ = engine.inspect(image, cache=False)
+            labels = [n for n in walk(tree) if 'ocr' in n['sources']]
+            names = Counter(n['name'] for n in labels)
+            # Verify the parent and the original lines in their respective
+            # locations. A right caption assigned to the left column fails.
+            def located(node, x, y, lines):
+                children = node['children']
+                if len(children) != len(lines):
+                    return False
+                for i, child in enumerate(children):
+                    u, v, w, h = child['box']
+                    if ('ocr' not in child['sources'] or not x <= (u+w/2)/scale < x+300
+                            or not y+23*i <= (v+h/2)/scale < y+23*(i+1)):
+                        return False
+                return node['name'] == ' '.join(c['name'] for c in children)
+
+            # Distinguish a correctly assembled block from an exact reading.
+            # A dropped colon or changed capital still counts as an OCR miss.
+            grouped = []
+            hits = []
+            for x, y, lines in captions:
+                candidates = [n for n in labels if located(n, x, y, lines)]
+                grouped.append(len(candidates) == 1)
+                hits.append(len(candidates) == 1 and
+                            tuple(c['name'] for c in candidates[0]['children']) == lines)
+            actions = {s for _, _, pair in independent for s in pair}
+            separate = sum(names[s] == 1 for s in actions)
+            joined = sum(any(c.get('name') in actions for c in n['children']) for n in labels)
+            results[f'{theme}_{scale}x'] = dict(matched=sum(hits), expected=len(captions),
+                                                threeLine=sum(hits[:2]), punctuation=sum(hits[2:]),
+                                                grouped=sum(grouped), punctuationGroups=sum(grouped[2:]),
+                                                separate=separate, falseJoins=joined)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bridge', type=Path, help='trusted release detector.so on macOS or Linux')
@@ -244,10 +298,14 @@ def main():
                   button='inferred button with exact caption and IoU >= 0.5',
                   staticMixedOCR=static_mixed(session),
                   multilineOCR=multiline(session),
+                  columnOCR=columns(session),
                   results={edge: evaluate(session, edge) for edge in (512, 640)})
     print(json.dumps(report, indent=2))
     for scale, score in report['multilineOCR'].items():
         assert score['matched'] == 2 and score['separate'] == 2 and not score['acrossRule'], (scale, score)
+    for scene, score in report['columnOCR'].items():
+        assert score['matched'] >= 2 and score['threeLine'] and score['punctuationGroups'], (scene, score)
+        assert score['separate'] == 4 and not score['falseJoins'], (scene, score)
     for theme, score in report['staticMixedOCR'].items():
         assert score['recall'] >= 2/3 and score['precision'] >= .8, (theme, score)
     for result in report['results'].values():

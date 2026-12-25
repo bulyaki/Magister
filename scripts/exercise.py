@@ -47,8 +47,17 @@ def transition(base, opened=True):
         (base/'open').touch()
     else:
         (base/'open').unlink()
-    for _ in range(100):
-        if json.loads((base/'surface.json').read_bytes())['sequence'] > sequence:
+    for attempt in range(100):
+        try:
+            current = json.loads((base/'surface.json').read_bytes())['sequence']
+        except PermissionError:
+            # Windows can deny an open while StudioDemo replaces the file.
+            # Stay within the existing poll budget and surface persistent errors.
+            if sys.platform != 'win32' or attempt == 99:
+                raise
+            time.sleep(.04)
+            continue
+        if current > sequence:
             time.sleep(.2)
             return
         time.sleep(.04)

@@ -1,8 +1,18 @@
 # Magister 0.1 implementation progress
 
-24 December 2026 • Code Pro Quo Ltd
+25 December 2026 • Code Pro Quo Ltd
 
 ## Current milestone
+
+**Severe Linux contention remains above budget.** On a four-vCPU Debian ARM64 guest with four CPU competitors, 70/90 fresh 1200 × 720 inspections using the pinned OCR wheel finished below 500 ms. Pooled p50 was 384.42 ms, p95 was 613.05 ms and maximum was 1,017.62 ms. The Debian system OCR package passed 17/30. The [full measurements](docs/Benchmarks.md#four-competitors-on-four-virtual-cpus) include the previous build with both packages. Known X11 windows can now use XCB directly. The new path verified ownership before reading pixels, matched all six reference captures and preserved the eight before/after snapshots per OCR package. The data do not show consistent end-to-end latency gains.
+
+**Fixed a reproducible Linux Chromium crash after open.** Replacing the document exposed native crashes during identity reconciliation and event processing. Chromium now reports polling and uses bus names and object paths for identity. All five controlled navigations, five early opens and one ordinary start passed with 66 controls, a replayable edit and no worker retry. GTK still used notifications and reused unchanged branches. The [startup investigation](docs/Benchmarks.md#linux-chromium-startup-recovery) distinguishes this crash from an earlier unexplained exit during open.
+
+**Multiline OCR matched 34/34 seeded labels** across eight disposable Linux windows, up from 33/34 on the expanded set. The [two-column checks](docs/Benchmarks.md#multiline-captions-across-columns) scored 10/16 exact captions on Linux and 14/16 on Mac and Windows. All platforms kept 16/16 independent actions separate. The earlier OCR scores were unchanged with the same dependencies.
+
+Rust 1.94 release builds passed 6/6 contracts on Debian ARM64, 6/6 on macOS ARM64 and 5/5 on Windows x64. All three passed large and complex live canvases, PNG/JPEG imports, MCP image grants and browser edits. Mac and Windows also passed GPU-rendered Chrome and controlled navigation with the normal startup delay. Immediate AX open failed once. The Windows test runner now tolerates transient file replacement during its existing polling window. Linux test cleanup rechecks a late private portal mount. No fresh interactive Wayland grant or physical Linux GPU was available in this run.
+
+### Previous milestone at fe5b5a0
 
 **Linux cold outliers remain open.** All 90 fresh inspections completed, 86 below 500 ms with three competing processes on four vCPUs. Pooled p50 was 294.60 ms and p95 was 480.57 ms. Four misses occurred in the first batch, maximum 1,233.42 ms. The next two batches had no misses. The [benchmark report](docs/Benchmarks.md#linux-cold-inspection-under-contention) includes previous attempts and failures. The Linux one-shot canvas worker now loads the verified English model through the installed Tesseract 5 C API when available, overlapping shared-library loading with Python startup work. No persistent model worker or early reply was introduced.
 
@@ -130,6 +140,10 @@ After [platform setup](README.md), use disposable desktops for the application c
 ```sh
 python scripts/verify_live.py geometry branch application extra popup
 python scripts/browser.py  # Chrome or Chromium, override with MAGISTER_BROWSER
+python scripts/browser.py --navigate  # replace the document after opening a session
+bash scripts/x11-session.sh python scripts/browser.py --early  # Linux first renderer
+bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large  # four CPU competitors
+python scripts/app_ocr.py  # isolated Mousepad and Zenity windows at both scales
 python scripts/exercise.py large  # allow room for the client and window frame
 python3 scripts/verify_live.py canvas_cli  # Linux X11, GTK launcher and vision worker
 python3 scripts/verify_live.py portal_bounds  # Linux with PyGObject
@@ -177,7 +191,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 ## Next implementation steps
 
 1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Correlate slow launches with host scheduling and memory pressure. Measure first installation and concurrent clients. Diagnose any further native provider exits using the new reason codes. Extend multiline grouping to additional writing systems and test uppercase continuations, adjacent text columns, textured controls and entire application windows. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+2. Separate OCR initialization and recognition costs from host scheduling under four competitors. Compare the pinned wheel on a dedicated Linux machine when available. Measure first installation and concurrent clients. Trace any remaining disconnect during initial open and investigate first-renderer AX readiness. Test longer Chromium sessions for polling overhead and stale identities. Improve punctuation, capitalization and grouping in additional writing systems and textured controls. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

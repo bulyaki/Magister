@@ -208,10 +208,30 @@ def popup():
             c.stop()
 
 
+def x11_owner():
+    sys.path.insert(0, 'platform')
+    from linux_display import x11_capture, x11_scale
+    info = json.loads((Path(os.environ['MAGISTER_FIXTURE'])/'surface.json').read_bytes())
+    pid, xid = info['pid'], info['handle']
+    for read in (x11_capture, lambda owner, window: x11_scale(owner, window, (540, 290))):
+        try:
+            read(os.getpid(), xid)
+        except RuntimeError as error:
+            assert str(error) == 'CAPTURE_DENIED'
+        else:
+            raise AssertionError('X11 accepted a window owned by another PID')
+    assert x11_scale(pid, xid, (540, 290))['scale'] == 1
+    assert x11_capture(pid, xid).size == (540, 290)
+
+
 def canvas_cli():
     """Require native AT-SPI evidence as well as visual inference in a cold CLI read."""
     assert sys.platform == 'linux' and os.getenv('DISPLAY') and not os.getenv('WAYLAND_DISPLAY')
     with fixture('complex') as base:
+        # Use the provider interpreter. The GTK launcher can have a different
+        # Python environment from the capture and vision dependencies.
+        subprocess.run([os.getenv('MAGISTER_PYTHON', sys.executable), '-B', __file__, 'x11_owner'],
+                       check=True)
         for opened in (False, True):
             if opened:
                 transition(base)
@@ -436,6 +456,6 @@ def mixed():
 if __name__ == '__main__':
     for check in sys.argv[1:]:
         {'branch': branch, 'application': application, 'mixed': mixed, 'canvas_cli': canvas_cli, 'portal_bounds': portal_bounds, 'portal_stop': portal_stop,
-         'portal_fractional': lambda: portal_stop(True),
+         'x11_owner': x11_owner, 'portal_fractional': lambda: portal_stop(True),
          'geometry': geometry, 'displays': displays, 'display_canvas': lambda: displays('complex'),
          'popup': popup, 'extra': lambda: application(True)}[check]()

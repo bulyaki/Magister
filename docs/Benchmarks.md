@@ -1,8 +1,29 @@
 # Inspector measurements
 
-24 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
+25 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
 ## Linux cold inspection under contention
+
+### Four competitors on four virtual CPUs
+
+**The 500 ms target remains open.** With the pinned tesserocr 2.13.0 wheel (Tesseract 5.5.4), 70/90 cold starts finished below 500 ms. The pooled p50 was 384.42 ms, p95 was 613.05 ms and maximum was 1,017.62 ms. The slowest launch consumed 773.45 ms user and 287.28 ms system CPU across concurrent work, with 220 involuntary switches. No guest major faults occurred in those 90 starts. Diagnostic traces showed substantial time in OCR initialization and recognition. X11 transport alone cannot account for the variation.
+
+Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` on Debian 13 ARM64, four vCPUs and 5 GiB RAM. Four separate single-threaded factorial loops stay active through each batch of 30 cold launches, 100 unchanged refreshes after five warmups and ten edits. The live 1200 × 720 Xvfb window uses native AT-SPI, full logical resolution OCR, a 512-pixel detector input and ONNX Runtime 1.32.0 with one inference thread. Coverage is partial. CLI / MCP snapshot sizes were 7,863 / 17,267 bytes with the pin and 7,862 / 17,265 bytes with Debian tesserocr 2.7.0 (Tesseract 5.5.0). Both used Pillow 11.1.0 and the same verified model files.
+
+| Build and OCR package in run order | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `fe5b5a0`, Debian | 427.49 / 572.70 / 687.51 | 7 | 12.44 / 19.35 | 212.75 / 309.29 |
+| XCB, Debian | 472.98 / 836.73 / 1,017.23 | 13 | 22.10 / 50.37 | 251.63 / 329.46 |
+| XCB, pinned 1 | 348.82 / 535.62 / 554.14 | 2 | 22.48 / 50.11 | 200.80 / 268.37 |
+| `fe5b5a0`, pinned | 392.02 / 684.40 / 713.83 | 8 | 21.17 / 47.08 | 230.08 / 408.70 |
+| XCB, pinned 2 | 439.08 / 613.05 / 677.37 | 11 | 19.64 / 36.53 | 188.34 / 216.20 |
+| XCB, pinned 3 | 384.42 / 927.77 / 1,017.62 | 7 | 13.29 / 44.96 | 285.16 / 568.85 |
+
+The first baseline launch after boot recorded 312 major faults. The host was shared and the batches were sequential. The data do not establish a consistent speedup. No CLI reply was served from a resident model or previous frame. No scheduling priority, timeout or accuracy threshold changed.
+
+For known window IDs, XCB avoids importing the Python X11 stack. It checks the owner before redirect and again after naming the pixmap, before requesting pixels. The Python transport remains available if the bindings cannot load. Wrong-owner, invalid and stale handles were denied. Six captures matched the Python transport byte for byte. Within each OCR configuration the new and previous binaries returned identical trees, issues, spaces, capabilities and coverage for the native, simple, complex and large fixtures before and after an edit.
+
+### Three competitors at fe5b5a0
 
 Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 3 large` with the release CLI and the vision environment configured. Each batch starts 30 fresh CLI processes against an existing 1200 × 720 window, followed by 100 forced refreshes after five warmups and ten settled edits. Three single-threaded CPU competitors run throughout. The four-vCPU Debian 13 ARM64 VM has 5 GiB of RAM. The CLI returned 7,862 bytes and the MCP snapshot 17,265 bytes. Coverage is partial. OCR uses the full logical raster and the native detector uses a 512-pixel long edge.
 
@@ -97,6 +118,22 @@ All runs used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5
 
 ## Real application accuracy
 
+### Multiline captions across columns
+
+The expanded `python scripts/app_ocr.py` check matched **34/34** seeded labels with each Linux OCR package in eight disposable Mousepad and Zenity windows. The previous binary matched 33/34 on Debian. Its 1× three-line prompt remained split. Both scales now produce a single parent with three ordered OCR lines and their original boxes. Unscored window chrome remains outside the denominator.
+
+`python scripts/accuracy.py` also checks two columns of interleaved text, three-line captions, punctuation, a dividing rule and adjacent actions on light and dark backgrounds at 1× and 2×. A group must preserve each child's location, reading order and text. The exact score additionally requires every character to match the reference.
+
+| Platform | Correctly grouped | Exact captions | Exact three-line captions | Independent actions kept separate |
+| --- | ---: | ---: | ---: | ---: |
+| Linux, both Tesseract versions | 12/16 | 10/16 | 8/8 | 16/16 |
+| macOS, native and Python detector | 14/16 | 14/16 | 6/8 | 16/16 |
+| Windows, Python detector | 14/16 | 14/16 | 6/8 | 16/16 |
+
+No independent action was joined in these scenes. Linux lost a colon that signals a title-case continuation and misread capitalization in two grouped captions. The previous Mac grouping scored 0/16 exact captions on the new scenes. With each host's previous OCR package, the ten original scene scores, static mixed captions and earlier multiline scores were unchanged. Switching Debian to the pinned wheel changed exact static mixed captions from 91 to 95 of 96 and localized OCR at 512 pixels from 248 to 249 of 264, with 10 false positives instead of 9.
+
+### Previous application coverage at fe5b5a0
+
 Run `python scripts/verify_live.py application extra` and `python scripts/browser.py` in an English test session with the native providers configured. The checks declare the denominator before inspection and require unique, non-sensitive names with the expected role, provider and stable ID across both reads. All the scored controls also returned bounds. This measures selected controls only. It does not establish full-tree precision or pixel accuracy of their rectangles.
 
 | Provider | Desktop applications | Multi-process browser |
@@ -114,6 +151,14 @@ On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bu
 The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
 
 ### Linux Chromium startup recovery
+
+Chromium 156 on Debian reproduced a failure **after** open. One of five early launches opened with zero test controls, refreshed to 66 and lost the worker on a later change query. A controlled navigation from an empty test page reproduced a segmentation fault while releasing previous AT-SPI identities. Keeping only scalar identities still produced a fault during GLib event dispatch. These traces do not explain the earlier uninstrumented exit during open.
+
+The Linux provider polls applications that report the Chromium toolkit and tracks AT-SPI bus names and object paths across reads. Other toolkits retain event-based invalidation. Run `bash scripts/x11-session.sh python scripts/browser.py --navigate` for the controlled document replacement, or `--early` for first-renderer startup. Five replacements, five early launches and one ordinary launch returned all 66 controls, stable IDs across the subsequent edit and a replayable change without a worker retry. All five replacements began at zero and reached 66 within two forced reads. One test runner failed during portal mount cleanup after the browser check passed. Cleanup now rechecks the private mount and the remaining four checks completed. GTK branch reuse and popup checks passed.
+
+Chrome navigation and hardware-rendered edits also passed on macOS and Windows with the usual 1.5-second settling delay. An exploratory immediate Mac open returned `NATIVE_UNAVAILABLE`. Immediate AX readiness remains unverified.
+
+#### Earlier recovery checks
 
 Five ordinary launches and two controlled startup faults each used a fresh profile in a private X11 session. For one fault the first worker read the open request and exited without a reply. For the other it returned `NATIVE_UNAVAILABLE`. Each replacement worker opened the original browser and reported the corresponding recovery reason. All seven runs scored 66/66 on both reads with stable identities and a successful renderer edit. macOS Metal and Windows D3D11 also passed the same control and edit checks. This validates recovery from the observed failure class. The earlier intermittent exit has no confirmed underlying cause.
 

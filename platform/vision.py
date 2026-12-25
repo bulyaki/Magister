@@ -46,31 +46,56 @@ def region(box, score, name=None):
 
 def group_lines(image, rows, boxes):
     """Infer short wrapped labels, retaining the exact OCR lines as children."""
-    if not any(row['name'][0].islower() for row in rows):
+    if not any(row['name'][0].islower() or row['name'].endswith(':') for row in rows):
         return rows
     grouped = []
     for row in sorted(rows, key=lambda n: n['box'][1]):
-        previous = grouped[-1] if grouped else None
-        if (not previous or not row['name'][0].islower() or not previous['name'][-1].isalnum()
+        u, v, width, height = row['box']
+        # Reading order interleaves columns. Look for the nearest overlapping
+        # line above this one and never skip an intervening line in its column.
+        # Limit the scan on text-dense pages, keeping ambiguous rows separate.
+        for index in range(len(grouped)-1, max(-1, len(grouped)-33), -1):
+            previous = grouped[index]
+            last = previous['children'][-1] if previous['children'] else previous
+            x, y, w, h = last['box']
+            if x < u+width and u < x+w:
+                break
+        else:
+            grouped.append(row)
+            continue
+        ending = previous['name'][-1]
+        if (not (ending.isalnum() or ending in ',:')
+                or not (row['name'][0].islower() or ending == ':' and row['name'][0].isupper())
                 or min(previous['confidence'], row['confidence']) < .5
                 or len(previous['name'])+1+len(row['name']) > 160
                 or len(previous['children']) >= 4):
             grouped.append(row)
             continue
-        last = previous['children'][-1] if previous['children'] else previous
-        x, y, w, h = last['box']
-        u, v, width, height = row['box']
         gap = v-y-h
         size = max(h, height)
         aligned = min(abs(x-u), abs(x+w/2-u-width/2)) <= .35*size
-        if (not aligned or size > 256 or min(h, height) < .65*size or not 2 <= gap <= .75*size
+        if (not aligned or size > 256 or min(h, height) < .65*size or not 1 <= gap <= .75*size
                 or owner(boxes, last['box']) is not owner(boxes, row['box'])):
             grouped.append(row)
             continue
         # Glyphs can extend beyond OCR bounds. Allow a few ink columns
         # but require a continuous blank band and reject rules and borders.
         strip = image.crop((min(x, u), y+h, max(x+w, u+width), v))
-        if any(hi-lo > 12 for lo, hi in strip.getextrema()):
+        if gap == 1:
+            # At small sizes a third line can be only a pixel below a
+            # descender. A one-pixel rule is also flat, so require most of
+            # this gap to match the background on both adjacent scanlines.
+            if not previous['children']:
+                grouped.append(row)
+                continue
+            pixels = image.load()
+            clear = sum(all(abs(a-b) <= 12 for j in (v-2, v)
+                            for a, b in zip(pixels[i, v-1], pixels[i, j]))
+                        for i in range(min(x, u), max(x+w, u+width)))
+            if clear < .75*strip.width:
+                grouped.append(row)
+                continue
+        elif any(hi-lo > 12 for lo, hi in strip.getextrema()):
             from PIL import ImageChops
             bg = Image.new('RGB', strip.size, strip.getpixel((0, gap//2)))
             diff = ImageChops.difference(strip, bg).convert('L')
@@ -84,7 +109,8 @@ def group_lines(image, rows, boxes):
         label = region(box, min(.85, previous['confidence'], row['confidence']),
                        previous['name']+' '+row['name'])
         label['children'] = (previous['children'] or [previous])+[row]
-        grouped[-1] = label
+        grouped.pop(index)
+        grouped.append(label)
     # Keep the original detector assignment order if no lines were joined.
     return grouped if len(grouped) < len(rows) else rows
 
