@@ -1,0 +1,30 @@
+--- a/src/arch/intsimdmatrixneon.cpp
++++ b/src/arch/intsimdmatrixneon.cpp
+@@ -61,4 +61,21 @@
+   int32x4_t result4567 = {0, 0, 0, 0};
+   int8x8_t bias_scale = {127, 127, 127, 127, 127, 127, 127, 127};
++#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
++  // Magister modification by Code Pro Quo Ltd. Apache-2.0.
++  // One input group, eight outputs. Each pair of four-byte partial
++  // sums belongs to one output. Reduce only once after all groups.
++  int32x4_t s01 = vdupq_n_s32(0), s23 = s01, s45 = s01, s67 = s01;
++  for (int j = 0; j < num_in; j += 8) {
++    const int8x8_t input = vld1_s8(u + j);
++    const int8x16_t both = vcombine_s8(input, input);
++    s01 = vdotq_s32(s01, vld1q_s8(wi), both);
++    s23 = vdotq_s32(s23, vld1q_s8(wi + 16), both);
++    s45 = vdotq_s32(s45, vld1q_s8(wi + 32), both);
++    s67 = vdotq_s32(s67, vld1q_s8(wi + 48), both);
++    wi += 64;
++  }
++  result0123 = vpaddq_s32(s01, s23);
++  result4567 = vpaddq_s32(s45, s67);
++#else
+   // Iterate over the input (u), one registerful at a time.
+   for (int j = 0; j < num_in; j += 8) {
+@@ -142,4 +159,5 @@
+     wi += 64;
+   }
++#endif
+   {
+     int8x8_t bias = vld1_s8(wi); // vw0    = b0  b1  b2  b3  b4  b5  b6  b7

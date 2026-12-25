@@ -5,6 +5,7 @@
 after open so the initial accessibility tree cannot already have the buttons.
 --edits N renames the same button N times and moves it between edits.
 --runs N repeats the complete start/edit/close cycle with fresh profiles.
+--renderer-loss crashes and reloads only the disposable page before edits.
 """
 import argparse
 import json
@@ -16,7 +17,9 @@ import tempfile
 import time
 from client import Client
 from exercise import locate, replay
+from renderer_loss import launch_browser
 from verify_live import check_controls
+
 
 def positive(value):
     count = int(value)
@@ -66,7 +69,7 @@ def linux_gpu(renderer_name):
                        f'Bound display adapters: {adapters}')
 
 
-def inspect(browser, base, started, ready):
+def inspect(browser, base, started, ready, pipe):
     assert browser.poll() is None and (early or renderer(browser.pid)), 'no separate renderer'
     os.environ.update(MAGISTER_APP='BrowserTest', MAGISTER_PID=str(browser.pid))
     c = Client()
@@ -118,6 +121,9 @@ def inspect(browser, base, started, ready):
         assert found == len(labels), 'Renderer controls incomplete after startup'
         if launch:
             assert browser.poll() is None and renderer(browser.pid), 'no separate renderer'
+        if pipe:
+            page = (base/'index.html').as_uri()+('#gpu' if gpu else '')
+            before = verify_loss(c, sid, browser, pipe, page, before, labels, count)
         nodes, _ = replay.index(before)
         print('Browser with renderer', sys.platform, len(nodes), 'nodes', before['issues'], flush=True)
         assert not before['capabilities']['capture']
@@ -138,6 +144,49 @@ def inspect(browser, base, started, ready):
         c.call('close', session=sid)
     finally:
         c.stop()
+
+
+def verify_loss(c, sid, browser, pipe, page, before, labels, count):
+    def controls(tree):
+        nodes, _ = replay.index(tree)
+        return {key for key, n in nodes.items() if n.get('name') in labels and n['role'] == 'button'}
+
+    def transition(previous, expected):
+        deadline = time.monotonic()+6
+        while True:
+            assert browser.poll() is None, 'browser exited during renderer test'
+            tree = c.call('snapshot', session=sid, refresh=True)
+            if count(tree) == expected and tree['rev'] > previous['rev']:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'expected {expected} controls, got {count(tree)}')
+            time.sleep(.05)
+        diff = c.call('changes', session=sid, cached=True, **{'from': previous['rev']})
+        if diff['kind'] == 'changes':
+            for d in diff['deltas']:
+                previous = replay.apply(previous, d)
+            assert previous == tree
+        else:
+            assert diff['kind'] == 'resync' and diff['rev'] == tree['rev']
+        return tree, diff['kind']
+
+    old = controls(before)
+    assert len(old) == len(labels)
+    started = time.monotonic()
+    pipe.lose(page)
+    lost, removal = transition(before, 0)
+    assert not controls(lost) and old.isdisjoint(replay.index(lost)[0])
+    stale = c.request('tools/call', dict(name='magister_snapshot',
+                      arguments=dict(session=sid, subtree=next(iter(old)))))
+    assert stale.get('isError') and stale['structuredContent']['error'] == 'UNKNOWN_NODE', stale
+    detected = time.monotonic()
+    pipe.reload()
+    recovered, restoration = transition(lost, len(labels))
+    assert old.isdisjoint(replay.index(recovered)[0]), 'retired IDs were recycled'
+    print('Renderer recovery', json.dumps(dict(lostMs=round(1000*(detected-started)),
+          recoveryMs=round(1000*(time.monotonic()-detected)), removal=removal,
+          restoration=restoration, retired=len(old), restored=count(recovered))), flush=True)
+    return recovered
 
 
 def verify_edits(c, sid, source, labels, before, base):
@@ -259,43 +308,33 @@ def run():
         if sys.platform == 'linux':
             flags.append('--ozone-platform='+('wayland' if os.getenv('WAYLAND_DISPLAY') else 'x11'))
         started = time.monotonic()
-        with subprocess.Popen([exe, *flags], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as browser:
-            try:
-                deadline = started+12
-                while time.monotonic() < deadline:
-                    if browser.poll() is not None:
-                        raise RuntimeError(f'browser exited with {browser.returncode}')
-                    if launch:
-                        # AX binds an NSRunningApplication. Before registration
-                        # a PID alone is insufficient to open a Mac target.
-                        if (sys.platform != 'darwin' or
-                                AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(browser.pid)):
-                            break
-                        time.sleep(.01)
-                        continue
-                    time.sleep(.04 if early else .4)
-                    if renderer(browser.pid):
+        with launch_browser([exe, *flags], args.renderer_loss) as (browser, pipe):
+            deadline = started+12
+            while time.monotonic() < deadline:
+                if browser.poll() is not None:
+                    raise RuntimeError(f'browser exited with {browser.returncode}')
+                if launch:
+                    # AX binds an NSRunningApplication. Before registration
+                    # a PID alone is insufficient to open a Mac target.
+                    if (sys.platform != 'darwin' or
+                            AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(browser.pid)):
                         break
-                else:
-                    raise RuntimeError('no process registration' if launch else 'no separate renderer')
-                ready = time.monotonic()
-                if not early:
-                    time.sleep(1.5)
-                inspect(browser, base, started, ready)
-            finally:
-                if browser.poll() is None:
-                    browser.terminate()
-                try:
-                    browser.wait(timeout=6)
-                except subprocess.TimeoutExpired:
-                    browser.kill()
-                    browser.wait()
-                time.sleep(.4)
+                    time.sleep(.01)
+                    continue
+                time.sleep(.04 if early else .4)
+                if renderer(browser.pid):
+                    break
+            else:
+                raise RuntimeError('no process registration' if launch else 'no separate renderer')
+            ready = time.monotonic()
+            if not early:
+                time.sleep(1.5)
+            inspect(browser, base, started, ready, pipe)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('gpu', 'launch', 'early', 'navigate'):
+    for flag in ('gpu', 'launch', 'early', 'navigate', 'renderer-loss'):
         parser.add_argument('--'+flag, action='store_true')
     parser.add_argument('--edits', type=positive, default=1)
     parser.add_argument('--runs', type=positive, default=1)

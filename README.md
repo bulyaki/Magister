@@ -92,6 +92,8 @@ Run `python scripts/browser.py --launch` to open an isolated Chrome profile at p
 
 For a [Chromium stability check](docs/Benchmarks.md#repeated-chromium-edits), use `python scripts/browser.py --launch --navigate --runs 3 --edits 8`. Each run creates a fresh profile. The page renames a button on each edit and moves it after the first edit. The test checks 66 control identities, updated bounds, subtree reads and change replay, and reports how many edits required a full resync.
 
+Add `--renderer-loss` to [test recovery](docs/Benchmarks.md#chromium-renderer-loss-and-recovery). The harness deliberately crashes the disposable test page's renderer, checks that old control IDs disappear, then reloads the page and verifies fresh IDs within the same inspection session. It uses a private browser pipe and opens no debugging port.
+
 To check a physical Linux GPU, run `python3 scripts/browser.py --gpu` from an active graphical session with Chromium installed. Set `MAGISTER_BROWSER` for a different Chromium executable. This test uses a temporary browser profile, WebGL2 framebuffer readback and an AT-SPI edit. It requires a matching bound Intel, AMD or NVIDIA PCI display driver. Software rendering, virtual renderers and systems without that PCI evidence do not qualify. This checks browser rendering and accessibility. Inference uses the CPU.
 
 On a noninteractive capture path, run `python scripts/bench.py complex large` or add `--load 3` to run three CPU competitors for the duration of the test. Avoid benchmarking on an interactive Wayland desktop. Each mode launches 30 cold sessions and one warm session, which can prompt separately.
@@ -109,6 +111,8 @@ On Linux and macOS, the CLI can use the installed ONNX Runtime C library directl
 On Linux, single-use canvas inspection can initialize the Tesseract 5 C API from the installed tesserocr extension while the capture thread imports Pillow. Wheels that hide the C symbols use the regular Python binding. Both paths verify the same English model. OCR can group up to four aligned lines into a single inferred caption while preserving the line text and boxes as children. It rejects joins across visible separators. Ambiguous continuations can remain split.
 
 For Linux cold-start experiments, set `MAGISTER_TESSERACT_LIBRARY` to the absolute path of a trusted [LSTM-only Tesseract 5.5.4 build](docs/Benchmarks.md#building-the-optional-linux-ocr-library). This loads native code into the worker. Only the operator should set this variable. Check `models.snapshotOcr` in `magister doctor`. Invalid overrides fail the canvas read with `OCR_LIBRARY_UNAVAILABLE`. Unset the variable to restore automatic selection. MCP and imported images continue to use tesserocr.
+
+On ARM64 Linux CPUs with `asimddp`, an [optional dot-product patch](docs/Benchmarks.md#optional-arm64-dot-products) reduced median recognition CPU time by 20.7% in the measured workload. The slowest cold launches still exceeded 500 ms.
 
 ## MCP over stdio
 

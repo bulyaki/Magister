@@ -4,6 +4,14 @@
 
 ## Current milestone
 
+**87 of 90 cold Linux inspections finished below 500 ms.** With four competitors on four virtual CPUs, pooled p50 was 334.76 ms, p95 496.73 ms and maximum 617.93 ms. All three misses occurred in the middle batch. The [optional ARM64 dot-product build](docs/Benchmarks.md#optional-arm64-dot-products) cut median recognition CPU time by 20.7% and retained the same accuracy scores. In a separate alternating comparison it missed four times against one for the unpatched library. Keep the default unchanged. Consistent sub-500 ms inspection remains open.
+
+**The host scheduled less CPU time for the guest during misses.** Across [90 matched intervals](docs/Benchmarks.md#host-scheduling), median VM execution fell from 3.69 to 3.31 cores while demand stayed near four. The performance-core share fell from 93.8% to 82.8%. The benchmark now logs guest CPU pressure and UTC start times alongside monotonic durations. No host scheduling settings changed.
+
+**Chromium recovered in 20/20 sessions across three desktops.** After [renderer loss and explicit reload](docs/Benchmarks.md#chromium-renderer-loss-and-recovery), each session retired all 66 old control IDs, rejected a stale subtree read and recovered all controls with fresh IDs. Two Windows transitions required resync. The other 38 replayed exactly, as did 134/134 subsequent edits. Linux used X11 and AT-SPI polling. Physical Linux GPU and fresh Wayland checks remain outstanding.
+
+### Previous milestone at 3172b1a
+
 **Linux cold inspection still exceeds 500 ms under severe contention.** The three consecutive batches on four virtual CPUs with four competitors and LSTM-only OCR passed 72/90, down from 89/90 in the previous session. Pooled p50 was 353.10 ms, p95 863.58 ms and maximum 1,460.15 ms. Matched trials against eac3d59 had fewer misses with both OCR packages but inconsistent worst-case latency. The [full comparison](docs/Benchmarks.md#four-competitors-on-four-virtual-cpus) includes the drop in competing workload throughput during misses. The native detector now consumes the exact verified bytes. Linux overlaps verification with runtime loading and starts the detector earlier. No cached service, lower resolution or relaxed output check was used.
 
 **Toolbar OCR now matches 84/84 with zero extras** in all six tested configurations, including the Debian package. The [dark toolbar fix](docs/Benchmarks.md#crowded-toolbar-captions) keeps low-confidence border readings only as hints for a second, corroborated crop. Four blank scenes stayed empty. Other measured accuracy scores held, including 16/16 two-column captions. Mousepad and Zenity matched all 34 seeded labels on Linux.
@@ -223,7 +231,7 @@ Use GDK_SCALE=2 for the X11 scale test. For Wayland use Weston --scale=2 --width
 ## Next implementation steps
 
 1. Verify KDE backend loss on a fresh grant, in-flight grant loss, interactive denial, wrong-window selection and physical GPU paths on stock GNOME and KDE. Test physical mixed-DPI moves on Windows, resizes, system menus and renderer replacement.
-2. Correlate host scheduling and guest CPU throughput during cold misses. Compare both OCR builds on dedicated Linux hardware when available. Keep full-frame recognition and all misses in the results. Measure first installation and concurrent clients. Extend Chromium checks to long-lived sessions, renderer loss and recovery. Test additional fonts, textured controls and writing systems. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
+2. Reduce cold CPU demand further and repeat the paired measurements on dedicated Linux hardware when available. Keep full-frame recognition and all misses in the results. Measure first installation and concurrent clients. Test repeated renderer loss within one long-lived session and recovery initiated by the application. Test additional fonts, textured controls and writing systems. Improve stale-frame detection during geometry changes and avoid encoding unchanged branches over the private pipe. Add cancellation during blocked provider calls.
 3. Add authenticated publisher registration, scoped capture grants, redaction masks and protected large-result handles. General live pixel fallback and multi-client service isolation are still pending.
 4. Keep automation, input leases, scenarios and recording out of the inspector until the permission and safety model has been validated. The supplied scenario and action examples are offline compatibility checks only.
 

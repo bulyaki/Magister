@@ -15,6 +15,8 @@ The detector bridge builds against the [ONNX Runtime 1.18.1 C header](https://gi
 
 Linux operators can also [build Tesseract 5.5.4 without the legacy engine](Benchmarks.md#building-the-optional-linux-ocr-library) under Apache-2.0. The measured build linked the distribution's [Leptonica](https://github.com/DanBloomberg/leptonica) 1.84.1. Neither binary is included in the repository.
 
+The [optional ARM64 patch](../scripts/tesseract-5.5.4-arm64.patch) includes context from [Tesseract's NEON matrix implementation](https://github.com/tesseract-ocr/tesseract/blob/5.5.4/src/arch/intsimdmatrixneon.cpp) under [Apache-2.0](https://github.com/tesseract-ocr/tesseract/blob/5.5.4/LICENSE). Code Pro Quo Ltd added a signed dot-product implementation for compatible ARM64 processors.
+
 ## Local data
 
 Only [scripts/models.py](../scripts/models.py) downloads data, on explicit invocation. Both the installer and worker check SHA-256. The originals are stored outside this source tree.

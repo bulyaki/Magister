@@ -30,6 +30,17 @@ def record(name, values, size=None):
     (out/'bench.json').write_text(json.dumps(results, indent=2)+'\n')
 
 
+def cpu_pressure():
+    """Linux PSI counts microseconds with at least one runnable task waiting."""
+    try:
+        with open('/proc/pressure/cpu') as stream:
+            for line in stream:
+                if line.startswith('some '):
+                    return int(line.split('total=', 1)[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def trials(name, count, func):
     times = []
     samples = []
@@ -38,6 +49,8 @@ def trials(name, count, func):
     for _ in range(count):
         if sys.platform == 'linux':
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            pressure = cpu_pressure()
+            utc = time.time_ns()
         start = now()
         size = func()
         times.append((now()-start)/1e6)
@@ -45,7 +58,13 @@ def trials(name, count, func):
             # Only the CLI and the worker it reaps exit here. The fixture
             # and CPU competitors stay alive until after this batch.
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
-            samples.append(dict(wallMs=times[-1],
+            end_pressure = cpu_pressure()
+            # UTC aligns with host traces. Only monotonic time measures the
+            # request. PSI is guest-wide and may be unavailable on some kernels.
+            waiting = None
+            if pressure is not None and end_pressure is not None and end_pressure >= pressure:
+                waiting = (end_pressure-pressure)/1000
+            samples.append(dict(startUnixNs=utc, wallMs=times[-1], guestCpuPressureMs=waiting,
                                 userMs=round(1000*(after.ru_utime-before.ru_utime), 5),
                                 systemMs=round(1000*(after.ru_stime-before.ru_stime), 5),
                                 involuntarySwitches=after.ru_nivcsw-before.ru_nivcsw,

@@ -6,6 +6,41 @@
 
 ### Four competitors on four virtual CPUs
 
+**87/90 cold launches finished under 500 ms.** Pooled p50 was 334.76 ms, p95 496.73 ms and maximum 617.93 ms. The second batch missed at 523.63, 559.43 and 617.93 ms. Two of three batches met the target for every launch. No launch incurred a major guest page fault.
+
+Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` with the release inspector from 3172b1a, ONNX Runtime 1.32.0 and the [ARM64 dot-product library](#optional-arm64-dot-products). The Debian 13 ARM64 guest had 5 GiB RAM and four virtual CPUs on a shared M4 Pro host. Each batch used four single-threaded factorial loops throughout 30 fresh CLI processes, 100 forced MCP refreshes and ten settled edits. The X11 canvas was 1200 × 720 with full-resolution OCR and a 512-pixel CPU detector. Every cold process loaded its own models.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 332.03 / 453.58 / 457.19 | 0 | 19.98 / 27.69 | 235.32 / 279.61 |
+| 2 | 383.58 / 559.43 / 617.93 | 3 | 19.59 / 30.41 | 182.93 / 372.33 |
+| 3 | 298.50 / 432.91 / 496.73 | 0 | 8.93 / 10.47 | 162.22 / 176.19 |
+
+In two earlier batches after boot, unpatched LSTM-only OCR passed 44/60 with p50 / p95 / maximum of 408.83 / 693.75 / 819.72 ms. The first batch incurred 273 major guest faults. Host conditions varied enough that a separate alternating comparison is more informative.
+
+| Library, 30 alternating pairs with identical trees | Median CLI + worker CPU ms | Wall p50 / p95 / max ms | ≥500 ms |
+| --- | ---: | ---: | ---: |
+| LSTM-only | 295.54 | 341.97 / 483.68 / 571.16 | 1 |
+| LSTM-only with dot products | 251.45 | 291.50 / 588.98 / 652.66 | 4 |
+
+The patch reduced median CPU cost and elapsed time. The higher paired p95 leaves the tail improvement unproven. An earlier Armv8.2 prototype passed 28/30 against 21/30 for the baseline but reached 1,850.59 ms. Overlapping input resize with detector startup increased misses from three to four in 30 pairs and was reverted.
+
+#### Host scheduling
+
+On Linux each cold sample now includes `startUnixNs` for trace alignment and `guestCpuPressureMs` from the change in the guest-wide `some total` counter in `/proc/pressure/cpu`. Pressure is null when unavailable. Only the monotonic clock measures elapsed time. On macOS we sampled the guest's Virtualization process every 50 ms with `proc_pid_rusage` V6 and interpolated cumulative counters at both ends of each launch. We converted Mach ticks with the host timebase. Sampling used about 0.61% of one core. We did not change affinity, priority or host policy.
+
+| Median over matched windows | Below 500 ms (87) | At least 500 ms (3) |
+| --- | ---: | ---: |
+| Runnable CPU seconds per second | 3.993 | 3.983 |
+| Executed CPU seconds per second | 3.694 | 3.307 |
+| Performance-core seconds per second | 3.414 | 2.755 |
+| Performance-core share of execution | 93.8% | 82.8% |
+| Guest CPU pressure as a share of elapsed time | 42.55% | 37.94% |
+
+Across all 90 launches, elapsed time correlated inversely with CPU time delivered per second (Pearson r = −0.789) and with performance-core time per second (−0.849). Guest queue pressure alone did not identify the misses. In the earlier baseline, sampling covered 53/60 launches, including 12 misses. The execution correlation was −0.936 and stayed between −0.937 and −0.926 when shifting alignment by ±50 ms. These observations implicate host scheduling, but three misses in the final series are too few to isolate it as the sole cause.
+
+#### Previous measurements at 3172b1a
+
 **The current build missed the 500 ms goal.** With the optional LSTM-only library, 72/90 cold inspections finished below 500 ms. Pooled p50 was 353.10 ms, p95 was 863.58 ms and maximum was 1,460.15 ms. The previous milestone recorded 89/90 below budget. Conditions varied even within a batch. The first 24 inspections of batch one passed and the last six missed. There were no major guest page faults in these three batches. The slowest launch consumed 917.74 ms of user CPU and 423.56 ms of system CPU across the CLI and its worker.
 
 Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` with the release binary, pinned vision environment and [optional Tesseract build](#building-the-optional-linux-ocr-library). These are three consecutive batches on a shared Debian 13 ARM64 VM with four vCPUs and 5 GiB RAM. Each batch includes 30 new CLI processes, 100 forced refreshes and ten edits under four single-threaded factorial loops. The 1200 × 720 X11 fixture, full-resolution OCR, 512-pixel CPU detector, partial coverage and output checks are unchanged.
@@ -87,6 +122,21 @@ export MAGISTER_TESSERACT_LIBRARY="$PWD/release/libtesseract.so"
 ```
 
 Return to the checkout in the same shell. Check `magister doctor` with the usual model directory and Python environment. A version string confirms the selected C API version only. Trust and build configuration come from the operator's provisioning step. Magister never downloads a library during inspection.
+
+#### Optional ARM64 dot products
+
+On a compatible Linux host, set `export MAGISTER_DOT_PATCH="$PWD/scripts/tesseract-5.5.4-arm64.patch"` from the checkout. Repeat the [library recipe](#building-the-optional-linux-ocr-library) in a fresh directory, inserting these commands immediately after extraction and before CMake configuration.
+
+```sh
+test "$(uname -m)" = aarch64
+grep -qw asimddp /proc/cpuinfo
+patch -d source -p1 --fuzz=0 < "$MAGISTER_DOT_PATCH"
+export CXXFLAGS='-march=armv8-a+dotprod'
+```
+
+This targets the whole library at CPUs with signed dot-product instructions. There is no runtime dispatch. Do not deploy this build on CPUs without `asimddp`. The default wheel remains unchanged.
+
+The patch accumulates four pairs of output sums and reduces them after the last input group. Bias, scaling and partial outputs still use the upstream code. All 9,600 scalar comparisons passed, including extreme inputs, widths from 8 to 4,096 and one through eight outputs. Over 24 alternating recognitions per library on two large canvas states, median thread CPU fell from 64.95 to 51.52 ms. Text, boxes and confidence matched, including ten additional scenes. All eight snapshots across four live fixtures matched before and after edits. The accuracy report was byte-identical, including 84/84 toolbar captions with zero extras.
 
 #### Previous measurements at 9a627cf
 
@@ -261,6 +311,20 @@ On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bu
 **28/28 exact caption matches, zero duplicate expected labels.** Mousepad matched 8/8 document lines and both Zenity layouts matched 3/3 labels at each scale. At `35317bd`, the two narrow headings were split into separate “Check” and “preview” nodes, giving 26/28 exact matches. The new grouping emits “Check preview” with both line nodes and their original boxes beneath it. These results exclude other window chrome. A prior diagnostic observed a dialog icon read as “@” and a split title. Whole-window precision remains unknown.
 
 The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
+
+### Chromium renderer loss and recovery
+
+Run `python scripts/browser.py --renderer-loss --launch --navigate --edits 8 --runs 5` in a graphical session. On headless Linux prefix it with `bash scripts/x11-session.sh`. Each desktop also ran one two-edit pilot. Mac and Windows each added one `--renderer-loss --gpu --edits 4` run with Metal or D3D11 respectively. A separate ordinary launch without renderer loss replayed two edits on each desktop.
+
+| Platform | Recovered sessions | Loss observed ms | Reload to recovery ms | Exact transitions / total | Subsequent edits replayed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Debian ARM64, X11 AT-SPI polling | 6/6 | 44–52 | 69–159 | 12/12 | 42/42 |
+| macOS ARM64, AX | 7/7 | 406–761 | 76–253 | 14/14 | 46/46 |
+| Windows x64, UIA | 7/7 | 114–126 | 105–121 | 12/14 | 46/46 |
+
+Only the harness uses a private DevTools pipe. It attaches to the exact fixture URL in its disposable browser, requests `Page.crash` and waits for confirmation. Magister receives the browser PID and inspects native accessibility. The loss interval includes forced reads until all 66 controls and their old IDs disappear, change verification and a stale subtree request that must return `UNKNOWN_NODE`. The harness then explicitly reloads the page and waits for confirmation. Recovery includes checking that all controls returned with new IDs in the same browser and inspection session.
+
+Windows required one full resync on removal and one on restoration. The other 38 transitions replayed exactly. All 134 subsequent edits retained control identities. Windows reported 184 notifications and macOS 46. This checks one loss per session with an explicit reload. Automatic application recovery, repeated losses in one session and physical Linux GPU rendering remain unverified.
 
 ### Repeated Chromium edits
 
