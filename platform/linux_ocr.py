@@ -1,6 +1,6 @@
 """Linux one-shot OCR through the installed binding's Tesseract 5 C API.
 
-Load exactly the extension selected by the environment. Its C entry points
+Load the installed extension or an explicitly selected LSTM-only build. Its C entry points
 can initialize the model while the capture thread imports Pillow. The normal
 Python binding is still used when the symbols are private or unavailable.
 ABI reference: https://github.com/tesseract-ocr/tesseract/blob/5.5.0/include/tesseract/capi.h
@@ -18,12 +18,22 @@ from model_loader import ENG, MODELS
 ENG_BYTES = 4_113_088
 
 
-def backend():
+def library_path():
+    if 'MAGISTER_TESSERACT_LIBRARY' in os.environ:
+        path = os.environ['MAGISTER_TESSERACT_LIBRARY']
+        if not os.path.isabs(path):
+            raise RuntimeError('OCR_LIBRARY_UNAVAILABLE')
+        return path
     spec = find_spec('tesserocr')
     if spec and spec.submodule_search_locations:
         spec = PathFinder.find_spec('tesserocr.tesserocr', spec.submodule_search_locations)
     if not spec or not isinstance(spec.loader, ExtensionFileLoader) or not spec.origin:
         raise ImportError('No Tesseract extension')
+    return spec.origin
+
+
+def backend():
+    path = library_path()
     # CDLL's constructor holds the interpreter lock during dlopen. Loading
     # Tesseract also maps its codec dependencies. Let capture and model
     # verification run in Python while the dynamic linker does that work.
@@ -31,14 +41,17 @@ def backend():
     load = c.CDLL(None).dlopen
     load.argtypes = [c.c_char_p, c.c_int]
     load.restype = c.c_void_p
-    sys.audit('ctypes.dlopen', spec.origin)
-    handle = load(os.fsencode(spec.origin), os.RTLD_NOW | os.RTLD_LOCAL)
+    sys.audit('ctypes.dlopen', path)
+    handle = load(os.fsencode(path), os.RTLD_NOW | os.RTLD_LOCAL)
     if not handle:
         raise ImportError('Cannot load Tesseract extension')
-    library = c.CDLL(spec.origin, handle=handle)
+    library = c.CDLL(path, handle=handle)
     library.TessVersion.restype = c.c_char_p
     library.TessVersion.argtypes = []
-    if not (library.TessVersion() or b'').startswith(b'5.'):
+    version = library.TessVersion() or b''
+    if 'MAGISTER_TESSERACT_LIBRARY' in os.environ and version != b'5.5.4':
+        raise RuntimeError('OCR_LIBRARY_UNAVAILABLE')
+    if not version.startswith(b'5.'):
         raise ImportError('Unsupported Tesseract ABI')
     return library
 

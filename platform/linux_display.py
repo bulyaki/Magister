@@ -1,11 +1,12 @@
 """Match compositor geometry to the granted PID. Never use desktop DPI as a per-window scale."""
 import json
 import os
-import socket
 import struct
 
 
 def sway_query(command):
+    import socket
+
     # Sway's local i3 IPC. Only geometry is retained. Never log window titles.
     def receive(n):
         data = stream.read(n)

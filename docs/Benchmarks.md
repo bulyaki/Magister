@@ -6,6 +6,26 @@
 
 ### Four competitors on four virtual CPUs
 
+**89/90 fresh inspections finished below 500 ms with the optional LSTM-only build.** Pooled p50 was 297.55 ms and p95 was 422.27 ms. The one miss took 584.87 ms with 400.56 ms user CPU, 102.37 ms system CPU and 84 involuntary switches across the CLI and worker. No guest major faults occurred in these three batches. Every batch met the p95 goal. The per-launch goal remains open.
+
+Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` after [configuring the library](#building-the-optional-linux-ocr-library). Debian 13 ARM64, four virtual CPUs and four competing factorial loops, X11, 1200 × 720 StudioDemo, full-resolution OCR and the 512-pixel CPU detector. Each batch measured 30 cold starts, 100 forced MCP refreshes and ten settled edits. CLI and MCP payloads remained 7,863 and 17,267 bytes. The visual tree still has partial coverage.
+
+| Batch | Cold p50 / p95 / max ms | ≥500 ms | Refresh p50 / p95 ms | Edit p50 / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 332.56 / 479.99 / 584.87 | 1 | 21.59 / 32.03 | 172.26 / 228.39 |
+| 2 | 282.01 / 360.63 / 361.36 | 0 | 15.64 / 26.62 | 191.89 / 459.05 |
+| 3 | 300.13 / 422.27 / 443.99 | 0 | 18.31 / 29.58 | 167.27 / 235.47 |
+
+The disposable Linux worker starts both model loads directly and defers the Sway socket import until needed. An explicit library path selects a trusted local Tesseract 5.5.4 build without legacy recognition. All eight before/after snapshots across the four live fixtures matched 5e27f27. The pinned Python binding and the LSTM-only reader agreed on line text, boxes and confidence for ten scenes, a blank image and both large-canvas states. Truncated, extended and modified model files failed verification. Empty, relative, absent and incompatible library paths failed the read. Removing the override restored automatic selection.
+
+Development measurements show substantial variability. The first 5e27f27 batch after boot had six misses in 30 (417.03 / 623.02 / 634.80 ms). With the new library alone, 75/90 passed (368.33 / 811.37 / 1,229.12 ms), including 14 misses in the first batch and a separate 5,501.04 ms settled edit in the third. Twenty diagnostic runs on that intermediate build measured a median 0.01 ms remaining wait for OCR initialization after capture, 146.63 ms for recognition and 135.94 ms for detection. These stages overlap. The host was shared and the benchmark did not reserve cores.
+
+Each alternating comparison used 30 fresh processes per side and required identical output trees for each pair. The first compared 5e27f27 (401.25 / 875.95 / 885.22 ms, five misses) to the library change (380.69 / 759.13 / 856.34 ms, six). The second compared that intermediate build (383.49 / 772.19 / 929.18 ms, five) to the final worker with the same library (373.67 / 592.98 / 635.67 ms, three). These misses are separate from the three batches above.
+
+In a final comparison using the **same binary** and alternating the library setting, both configurations finished 30/30 below 500 ms and returned identical trees. The default pinned wheel measured 318.53 / 371.67 / 376.33 ms p50 / p95 / maximum. The LSTM-only build measured 292.13 / 331.97 / 370.04 ms. Median combined CLI and worker CPU fell from 295.34 to 252.24 ms. This shorter trial ran during a faster interval and does not establish an upper bound.
+
+#### Previous measurements at 5e27f27
+
 **86/90 cold CLI launches finished below 500 ms.** Pooled p50 was 356.77 ms, p95 was 476.04 ms and maximum was 620.18 ms. The four misses took 504.20, 535.32, 554.76 and 620.18 ms. No guest major faults occurred in the three batches. Only the first batch met the target on every launch.
 
 Run `bash scripts/x11-session.sh python3 scripts/bench.py --load 4 large` with the release binary and vision interpreter configured. The four-vCPU Debian 13 ARM64 VM ran four single-threaded factorial loops. Each row covers 30 new CLI processes, 100 forced reads after five warmups and ten settled edits. X11 capture, full-resolution OCR and the 512-pixel CPU detector ran on the same 1200 × 720 canvas as the previous milestone. The pinned tesserocr 2.13.0 wheel, Tesseract 5.5.4, Pillow 11.1.0, ONNX Runtime 1.32.0 and both model digests were unchanged. Coverage remained partial. CLI and MCP snapshots were 7,863 and 17,267 bytes.
@@ -21,6 +41,27 @@ The one-shot Linux worker starts Tesseract before importing the detector executo
 In a separate alternating comparison, 30 fresh processes per binary returned identical trees. The previous build measured 347.78 / 527.30 / 639.45 ms p50 / p95 / maximum with three misses. The new build measured 347.50 / 493.06 / 599.95 ms with one miss. Median performance was essentially unchanged. Host scheduling varied, so the difference between the two 90-launch series cannot be attributed solely to code. A baseline batch just after boot had 16 misses and a maximum of 2,109.29 ms. An intermediate build that resolved OCR synchronously had two misses in 30 and three more in an alternating comparison where the previous build missed once.
 
 Twenty additional instrumented cold launches measured median / p95 ms of 90.77 / 129.68 waiting for OCR initialization after capture, 158.27 / 226.99 in recognition and line extraction, 7.94 / 17.32 for native traversal, 30.17 / 43.04 for capture, 145.56 / 194.36 for detection and 0.15 / 0.38 for grouping. Recognition consumed 86.99 / 112.49 ms of thread CPU. Detection overlaps OCR. These phases cannot be added. Provider time was 337.04 / 543.86 ms. The diagnostic interpreter wrapper was excluded from all CLI percentiles.
+
+#### Building the optional Linux OCR library
+
+The pinned English model uses the LSTM recognizer. Tesseract's [initialization code](https://github.com/tesseract-ocr/tesseract/blob/5.5.4/src/ccmain/tessedit.cpp) includes extra work for legacy recognition in a standard build. To reproduce the measured configuration, run the following in a fresh private build directory outside the checkout. Use a C++20 compiler, CMake, Ninja, pkg-config, Leptonica development files, curl, tar and sha256sum. The measurements used GCC 14.2, CMake 3.31.6 and Leptonica 1.84.1. See the [upstream build options](https://github.com/tesseract-ocr/tesseract/blob/5.5.4/CMakeLists.txt).
+
+```sh
+set -eu
+revision=7e548e6eff172f38f97664afe7f7ce40db36c8d6
+curl -fLsS "https://codeload.github.com/tesseract-ocr/tesseract/tar.gz/$revision" -o tess.tgz
+echo "445603ab1d0a63df552e193a600d9d5c4021aff36e144f3091af149e5efb381a  tess.tgz" | sha256sum -c -
+mkdir source
+tar xzf tess.tgz -C source --strip-components=1
+cmake -S source -B release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON -DBUILD_TRAINING_TOOLS=OFF -DDISABLED_LEGACY_ENGINE=ON \
+  -DGRAPHICS_DISABLED=ON -DDISABLE_CURL=ON -DDISABLE_ARCHIVE=ON \
+  -DOPENMP_BUILD=OFF -DENABLE_NATIVE=OFF -DENABLE_UNITY_BUILD=ON
+cmake --build release --target libtesseract -j3
+export MAGISTER_TESSERACT_LIBRARY="$PWD/release/libtesseract.so"
+```
+
+Return to the checkout in the same shell. Check `magister doctor` with the usual model directory and Python environment. A version string confirms the selected C API version only. Trust and build configuration come from the operator's provisioning step. Magister never downloads a library during inspection.
 
 #### Previous measurements at 9a627cf
 
@@ -134,6 +175,22 @@ The table uses live-frame processing. A separate static-image check at 640 recov
 
 All runs used ONNX Runtime 1.32.0. Debian used the native bridge and Tesseract 5.5.0. Windows used the Python binding and Tesseract 5.5.4. Mac used Tesseract 5.5.4 and produced identical live scene counts through both bindings.
 
+### Crowded toolbar captions
+
+The new scenes in `scripts/accuracy.py` draw 21 actions on three shaded toolbars. They include repeated labels, short gaps, mixed type sizes, light and dark themes, and 1× and 2× rendering. Four matching blank images expose spurious detections. Scoring requires exact text with a predicted centre inside the correct control. A repeated word on another button earns no credit. These are synthetic controls with a 640-pixel detector input.
+
+If a sparse page read includes a border and spans multiple detected controls, Magister tries up to twelve single-line crops. It checks that the readings agree with the original text before replacing a row and restores sparse page mode afterwards. On Debian, one merged line began each caption with a standalone exclamation mark and ended with a vertical bar. The recovery checks that entire repeated pattern against the separate readings so punctuation inside a caption is retained.
+
+| Environment | Exact localized captions / 84 | Extra readings | Extras on four blanks |
+| --- | ---: | ---: | ---: |
+| macOS Arial before recovery | 58 | 36 | 0 on two 1× blanks only |
+| macOS Arial, Python and native detector | 84 | 0 | 0 |
+| Windows Arial | 84 | 0 | 0 |
+| Debian DejaVu Sans, pinned wheel and optional library | 83 | 0 | 0 |
+| Debian DejaVu Sans, distribution Tesseract 5.5.0 | 83 | 1 | 0 |
+
+The first version scored 79/84 with two extras on the distribution package and failed the light 2× scene. The repeated-border correction passed the existing threshold without lowering it. The previous mixed, multiline and detector results held for matching dependencies. All environments retained 16/16 two-column captions and 16/16 separate actions.
+
 ## Real application accuracy
 
 ### Multiline captions across columns
@@ -175,6 +232,12 @@ On Linux, `python scripts/app_ocr.py` starts its own Xvfb and private session bu
 The additional `scripts/accuracy.py` scene tests two short wrapped labels and two independent lines separated by a horizontal rule. Mac, Windows and Linux each matched 2/2 grouped labels and kept 2/2 independent labels separate at both 1× and 2×. Neither the previous ten-scene scores nor static mixed-label counts changed. The heuristic uses a lowercase continuation, similar glyph heights, a short gap, alignment, detector ownership and a clear horizontal band. It limits grouping to four lines and 160 characters. Title-case continuations can remain split, and closely spaced independent lowercase lines can be misgrouped.
 
 ### Linux Chromium startup recovery
+
+#### Windows Chromium notification ownership
+
+With comtypes 1.5.1 on Windows x64, the isolated UIA property-change callback reproduced the heap failure (`0xc0000374`) with and without sender access or retained element proxies. Retaining proxies without subscribing and subscribing to structure events alone both passed. The failing bounding-rectangle event carried a double array. In a controlled callback test, comtypes attempted to clear both a borrowed string and a borrowed array when it destroyed the local copy of the input VARIANT. Clearing only the copied type tag left the caller's header and data intact. Both destructor calls then saw an empty value.
+
+The provider now subscribes to Chromium events again. A separate transient `E_FAIL` from `ElementFromHandleBuildCache` occurred during document replacement in one of eight development probes. During the existing launch interval only, the provider waits 40 ms, rechecks the original target and retries that read once. Eight subsequent immediate launches passed, six with navigation. All reached 66 controls with edit notifications. Normal GPU, startup and navigation checks also preserved all 66 identities through the edit. The GPU check used ANGLE D3D11 on an RTX 5090. Branch invalidation read one branch and reused two. Four popup transitions passed. The original historical exit without a diagnostic code remains unattributed.
 
 #### First-window readiness on three platforms
 

@@ -13,6 +13,8 @@ Magister is distributed under the [Apache License 2.0](../LICENSE). Third-party 
 
 The detector bridge builds against the [ONNX Runtime 1.18.1 C header](https://github.com/microsoft/onnxruntime/blob/v1.18.1/include/onnxruntime/core/session/onnxruntime_c_api.h) and requests API version 18 from the local 1.32.0 wheel. The unmodified header and its [MIT licence](../platform/third_party/onnxruntime/LICENSE) are under platform/third_party/onnxruntime. The repository includes no runtime binary.
 
+Linux operators can also [build Tesseract 5.5.4 without the legacy engine](Benchmarks.md#building-the-optional-linux-ocr-library) under Apache-2.0. The measured build linked the distribution's [Leptonica](https://github.com/DanBloomberg/leptonica) 1.84.1. Neither binary is included in the repository.
+
 ## Local data
 
 Only [scripts/models.py](../scripts/models.py) downloads data, on explicit invocation. Both the installer and worker check SHA-256. The originals are stored outside this source tree.

@@ -232,11 +232,15 @@ def canvas_cli():
         # Python environment from the capture and vision dependencies.
         subprocess.run([os.getenv('MAGISTER_PYTHON', sys.executable), '-B', __file__, 'x11_owner'],
                        check=True)
+        command = [os.getenv('MAGISTER_BIN', 'magister'), 'snapshot', '--app', 'StudioDemo']
+        # A mistyped operator override must not silently benchmark the wheel.
+        invalid = subprocess.run(command, capture_output=True,
+                                 env=dict(os.environ, MAGISTER_TESSERACT_LIBRARY='relative.so'))
+        assert invalid.returncode and b'OCR_LIBRARY_UNAVAILABLE' in invalid.stderr, invalid.stderr
         for opened in (False, True):
             if opened:
                 transition(base)
-            raw = subprocess.check_output([os.getenv('MAGISTER_BIN', 'magister'),
-                                           'snapshot', '--app', 'StudioDemo'])
+            raw = subprocess.check_output(command)
             state = json.loads(raw)
             window, = state['root']['children']
             assert window['role'] == 'window' and window['sources'] == ['atspi']

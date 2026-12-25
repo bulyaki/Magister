@@ -27,31 +27,39 @@ def load_ocr():
     return ocr()
 
 
-def start_linux_ocr():
-    # Start the longest dependency before importing the detector executor.
-    # A single consumer joins this thread before using the API on the frame.
-    from threading import Thread
+def load_linux_ocr():
+    try:
+        from linux_ocr import OCR
+    except (ImportError, AttributeError, OSError):
+        if 'MAGISTER_TESSERACT_LIBRARY' in os.environ:
+            raise RuntimeError('OCR_LIBRARY_UNAVAILABLE') from None
+        return load_ocr()  # Some wheels keep the C ABI private.
+    return OCR()
 
-    class Loader(Thread):
-        def run(self):
-            try:
+
+class OneShotTasks:
+    # A disposable process runs at most three jobs, each joined once.
+    # Start both model loads without importing the reusable executor.
+    @staticmethod
+    def submit(fn):
+        from threading import Thread
+
+        class Task(Thread):
+            def run(self):
                 try:
-                    from linux_ocr import OCR
-                except (ImportError, AttributeError, OSError):
-                    OCR = load_ocr  # Some wheels keep the C ABI private.
-                self.value = OCR()
-            except Exception as error:
-                self.error = error
+                    self.value = fn()
+                except Exception as error:
+                    self.error = error
 
-        def result(self):
-            self.join()
-            if hasattr(self, 'error'):
-                raise self.error
-            return self.value
+            def result(self):
+                self.join()
+                if hasattr(self, 'error'):
+                    raise self.error
+                return self.value
 
-    task = Loader()
-    task.start()
-    return task
+        task = Task()
+        task.start()
+        return task
 
 
 def load_detector():
@@ -80,6 +88,9 @@ def doctor():
         import model_loader as models
         models.verified('eng.traineddata', models.ENG)
         result['models']['ocr'] = tesserocr.tesseract_version().splitlines()[0]
+        if sys.platform == 'linux' and 'MAGISTER_TESSERACT_LIBRARY' in os.environ:
+            from linux_ocr import lib
+            result['models']['snapshotOcr'] = lib.TessVersion().decode()
         if (models.MODELS/'nano.onnx').exists():
             import onnxruntime
             models.verified('nano.onnx', models.NANO)
@@ -186,12 +197,15 @@ class Session:
                     gc.disable()
                 # Only model initialization runs concurrently. Neither task
                 # receives pixels, native handles or access to the other model.
-                pending = start_linux_ocr() if single_linux else None
-                from concurrent.futures import ThreadPoolExecutor
-                foreground = sys.platform == 'darwin' and request.get('oneShot')
-                pool = ThreadPoolExecutor(max_workers=1 if single_linux else 2,
-                                          initializer=foreground_inference if foreground else None)
-                self.loading = (pending or pool.submit(load_ocr), pool.submit(load_detector), pool)
+                if single_linux:
+                    pool = OneShotTasks()
+                else:
+                    from concurrent.futures import ThreadPoolExecutor
+                    foreground = sys.platform == 'darwin' and request.get('oneShot')
+                    pool = ThreadPoolExecutor(max_workers=2,
+                                              initializer=foreground_inference if foreground else None)
+                self.loading = (pool.submit(load_linux_ocr if single_linux else load_ocr),
+                                pool.submit(load_detector), pool)
             if not self.target:
                 api = platform_api()
                 if sys.platform == 'linux' and request.get('oneShot'):

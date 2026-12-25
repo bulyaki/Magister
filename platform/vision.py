@@ -490,7 +490,13 @@ class Engine:
                     parts.append(line)
                 else:
                     # Never discard words or substitute unrelated nearby text.
-                    if ''.join(caption(p['name']) for p in parts) == caption(rows[i]['name']):
+                    original = rows[i]['name']
+                    # Some sparse reads turn each leading border into a
+                    # standalone "!". Require the entire repeated pattern,
+                    # including the closing bar, before ignoring those marks.
+                    bordered = ' '.join('! '+p['name'] for p in parts)+' |'
+                    if (''.join(caption(p['name']) for p in parts) == caption(original)
+                            or (len(parts) >= 2 and original.casefold().split() == bordered.casefold().split())):
                         rows[i:i+1] = parts
         finally:
             self.ocr.SetPageSegMode(mode)
