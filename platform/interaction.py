@@ -119,7 +119,7 @@ def _validate(session, step):
         fields.add('to')
     _require(fields <= step.keys() <= fields | {'durationMs'})
     duration = step.get('durationMs', 0)
-    _require(type(duration) is int and 0 <= duration <= 3000)
+    _require(type(duration) is int and 0 <= duration <= (10_000 if op == 'drag' else 3000))
     check_path(session, step['point'], step.get('to', step['point']))
 
 
@@ -142,6 +142,9 @@ class _Mac:
     def __init__(self, session):
         import AppKit as app
         import Quartz as cg
+        # Native-only inspection no longer initializes AppKit via capture.
+        # Window hit testing still needs a WindowServer connection.
+        app.NSApplication.sharedApplication().setActivationPolicy_(app.NSApplicationActivationPolicyProhibited)
         self.app, self.cg = app, cg
         self.session = session
         self.pid, self.window = session.grant.pid, session.grant.window
@@ -154,6 +157,20 @@ class _Mac:
         _require(cg.CGPreflightPostEventAccess(), 'INPUT_DENIED')
 
     def _guard(self, point=None):
+        # A compositor transition may briefly hide the hit-test result in
+        # mid-drag. Never post into the obstruction. Recheck the entire
+        # grant, geometry and focus before continuing the same gesture.
+        deadline = time.monotonic() + .4
+        while True:
+            try:
+                return self._guard_once(point)
+            except RuntimeError as error:
+                if (str(error) != 'TARGET_OCCLUDED' or not self.pressed
+                        or time.monotonic() >= deadline):
+                    raise
+                time.sleep(.02)
+
+    def _guard_once(self, point=None):
         self.session.check_grant()
         front = self.app.NSWorkspace.sharedWorkspace().frontmostApplication()
         _require(not self.owner.isTerminated() and front and front.processIdentifier() == self.pid,

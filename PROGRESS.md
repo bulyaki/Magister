@@ -1,8 +1,25 @@
 # Magister 0.1 implementation progress
 
-25 December 2026 • Code Pro Quo Ltd
+27 December 2026 • Code Pro Quo Ltd
 
 ## Current milestone
+
+**The [automatic inspection and watchdog](README.md#automatic-inspection-and-the-parallel-watchdog) completed the [Spherify performance test](README.md#spherify-performance-acceptance-test) with a full recording.** On macOS ARM64, Spherify 1.8.14 opened an isolated copy of a five-stem recent project with its MCP server disabled. Magister used one inspection session from startup to natural stop, with a separate recorder. All 176 steps passed across 26 intervals and 14 venues. Changes averaged 9.54 seconds apart. Playback stopped after 252.43 seconds from the first playing observation. The 254.03-second MP4 decoded in full with 7,300 H.264 frames at 1440 × 952 and non-silent stereo AAC at 48 kHz.
+
+| Measurement on this Mac | Previous manual strategy | Automatic inspection |
+| --- | ---: | ---: |
+| Median Stage refresh, 20 alternating reads per executable on the same paused window | 137.83 ms | 48.41 ms |
+| Main inspector screenshots in those 20 reads | 20 | 0 |
+| Median click plus confirmation across the first 24 matching preset changes, excluding deliberate delays | 409.80 ms | 200.03 ms |
+| 95th percentile for those changes | 426.84 ms | 241.64 ms |
+
+The performance used 140 native inspections, 12 regional reads with 10 OCR cache hits, and two full visual reads. This excludes explicit evidence screenshots and the independent watchdog. It made 988 stacking checks and 46 visual samples, flagged one Spherify-owned 66 × 20 overlap and reported no sampling failures. A separate foreground test verified warning recognition, panel detection and recovery.
+
+The comparison uses the earlier 169-step control pass, whose recording failed. Early development runs exposed stale frames and a duplicate window title. A bounded reread handles stale observations without repeating actions, and the driver selects the title by window role. One recorded pass does not establish a long-term failure rate.
+
+The [Windows driver](scripts/spherify_windows.py) completed the same scenario on Windows x64 with a patched Spherify 1.8.14 build and its MCP server disabled. It used losslessly converted FLAC stems, UI Automation clicks, parent-window drags and Windows Graphics Capture. All 183 steps passed across 27 intervals and 14 environments. Playback stopped naturally after 252.74 seconds. The visual watchdog reported no failures. The silent 4 fps recording decoded in full. After the close request Spherify exited normally in 568 ms and the driver restored the original settings. Linux remains unverified for this scenario.
+
+### Previous milestone at 6c1bec8
 
 **Codex completed all 16 steps of a [Spherify tour](examples/spherify-tour.json) on macOS ARM64.** The installed Spherify 1.8.14 ran with temporary home and preferences directories. Its source and bundle were unchanged. A Codex app-server thread loaded only Magister from a copy of the registered configuration, discovered 11 tools and called open, run_scenario and close. No Spherify MCP, app SDK or private project APIs participated. Magister found the custom workspace tabs visually and verified native buttons appearing and disappearing. The [run](docs/Benchmarks.md#spherify-window-automation) took 7.32 seconds, saved two PNGs and produced a 6.54-second silent H.264 video. A separate decode confirmed Home → Separation Workflow → Home. Capture supplied 38 fresh images for 157 output frames. The temporary grant was revoked and the test app exited normally.
 

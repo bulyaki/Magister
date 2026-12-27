@@ -56,6 +56,10 @@ fn main() {
             "ApplicationServices",
             "-framework",
             "ScreenCaptureKit",
+            "-framework",
+            "CoreMedia",
+            "-framework",
+            "AVFoundation",
             "platform/ax.m",
             "-o",
         ])

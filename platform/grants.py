@@ -163,6 +163,10 @@ def _validate(data):
                  and len(sdk) <= 2048 and Path(sdk).is_absolute())
     for flag in ('pointer', 'keyboard', 'record'):
         _require(type(data[flag]) is bool and (not data[flag] or window is not None))
+    audio = data.get('appAudio', False)
+    _require(type(audio) is bool)
+    if audio:
+        _require(sys.platform == 'darwin' and data['record'] and not masks)
     output = data['output']
     _require(not data['record'] or output is not None)
     if output is not None:
@@ -183,13 +187,14 @@ def _record(path):
             raw = file.read(_LIMIT+1)
         _require(len(raw) <= _LIMIT)
         data = json.loads(raw)
-        _require(isinstance(data, dict) and _integer(data.get('version'), 1, 2))
+        _require(isinstance(data, dict) and _integer(data.get('version'), 1, 3))
         if data['version'] == 1:
             # Existing approvals never imply permission to act or save media.
             _require(data.keys() == _BASE)
             data.update(_DEFAULTS)
         else:
-            _require(data.keys() == _BASE | _DEFAULTS.keys())
+            extra = {'appAudio'} if data['version'] == 3 else set()
+            _require(data.keys() == _BASE | _DEFAULTS.keys() | extra)
         _validate(data)
         identity = data['outputIdentity']
         _require(identity is None if data['output'] is None else
@@ -222,7 +227,7 @@ def _public(data):
     return dict(app=data['app'], pid=data['pid'], expiresUnixMs=data['issued']+data['ttl']*1000,
                 window=data['window'], capture=data['window'] is not None,
                 pointer=data['pointer'], keyboard=data['keyboard'], record=data['record'],
-                screenshot=data['output'] is not None,
+                screenshot=data['output'] is not None, appAudio=data.get('appAudio', False),
                 sdk=data['sdk'] is not None, maskCount=len(data['masks']))
 
 
@@ -237,6 +242,7 @@ class Grant:
         self.sdk, self.pin = data['sdk'], data['pin']
         self.pointer, self.keyboard = data['pointer'], data['keyboard']
         self.output, self.record = data['output'], data['record']
+        self.app_audio = data.get('appAudio', False)
 
     def public(self):
         return _public(self._data)
@@ -293,6 +299,8 @@ def manage(request):
                 masks=request.get('masks', []), sdk=request.get('sdk'), pin=None,
                 pointer=request.get('pointer', False), keyboard=request.get('keyboard', False),
                 record=request.get('record', False), output=request.get('output'), outputIdentity=None)
+    if request.get('appAudio', False) is not False:
+        data.update(version=3, appAudio=request['appAudio'])
     _validate(data)
     root = _directory(create=True)
     data['birth'] = _birth(data['pid'])

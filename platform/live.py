@@ -30,7 +30,8 @@ def _windows(target):
     if (user.IsIconic(hwnd) or not user.IsWindowVisible(hwnd)
             or not user.GetWindowDisplayAffinity(hwnd, ct.byref(affinity)) or affinity.value):
         raise RuntimeError('CAPTURE_DENIED')
-    if app_windows(target.pid) != [target.hwnd] or app_windows(target.pid, target.hwnd):
+    if (app_windows(target.pid, pinned=target.hwnd) != [target.hwnd]
+            or app_windows(target.pid, target.hwnd, pinned=target.hwnd)):
         raise RuntimeError('AMBIGUOUS_WINDOW')
     (x, y, right, bottom), dpi = target.geometry()
     return x, y, right-x, bottom-y, dpi
@@ -95,7 +96,7 @@ def check(target):
     return True
 
 
-def capture(target, native):
+def geometry(target, native):
     if len(native) != 1:
         raise RuntimeError('AMBIGUOUS_WINDOW')
     box = native[0].get('box')
@@ -115,6 +116,11 @@ def capture(target, native):
     size = round(w*factor), round(h*factor)
     if tuple(map(round, box[2:])) != size:
         raise RuntimeError('STALE_FRAME')
+    return before, transform, size
+
+
+def capture(target, native, checked=None):
+    before, transform, size = checked or geometry(target, native)
     image, mapping = target.capture()
     if (before != _scope(target) or image.size != size or mapping.get('scale') != transform['scale']
             or mapping.get('origin') != transform.get('origin')):

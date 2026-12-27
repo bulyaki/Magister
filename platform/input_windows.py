@@ -1,5 +1,6 @@
 """Client-area messages only. Never move the shared cursor or change focus."""
-from windows import ct, wt, user, owner
+import os
+from windows import ct, wt, user, owner, uia, uia_box
 from interaction import check_path, motion
 
 
@@ -46,7 +47,7 @@ def _packed(x, y):
     return (x & 0xffff) | ((y & 0xffff) << 16)
 
 
-def _mouse(session, point, msg, *, held=None, expected=None, delta=0):
+def _mouse(session, point, msg, *, held=None, expected=None, delta=0, parent=False):
     check_path(session, point, point)
     _guard(session, held)
     x, y = point
@@ -55,7 +56,7 @@ def _mouse(session, point, msg, *, held=None, expected=None, delta=0):
     hit = user.WindowFromPoint(screen)
     if not _owned(session, hit) or (expected and hit != expected):
         raise RuntimeError('TARGET_OCCLUDED')
-    hwnd = held or hit
+    hwnd = held or (session.grant.window if parent else hit)
     h = wt.HWND(hwnd)
     if not _owned(session, hwnd) or not user.IsWindowEnabled(h) or not user.IsWindowVisible(h):
         raise RuntimeError('TARGET_CHANGED')
@@ -76,7 +77,9 @@ def _mouse(session, point, msg, *, held=None, expected=None, delta=0):
     session.virtual_pointer = point
     if session.media is not None:
         session.media.pointer(x, y)
-    return hwnd
+    # The down event must recheck the physical hit from the initial move,
+    # even when the recipient of both messages is its top-level ancestor.
+    return hit if msg == 0x200 and not held else hwnd
 
 
 def _keyboard(session, step):
@@ -97,6 +100,38 @@ def _keyboard(session, step):
         _post(hwnd, 0x101, vk, flags | 0xc0000000)  # WM_KEYUP
 
 
+def _native_click(session, point):
+    # Only an exact centre of a unique button on the verified HWND. Custom
+    # canvases and drag gestures still use directed pointer events.
+    if os.getenv('MAGISTER_WINDOWS_UIA_CLICK') != '1' or session.grant.masks:
+        return False
+    target = session.target
+    candidates = target.button_centres.get(tuple(point), [])
+    if len(candidates) != 1:
+        return False
+    element, role, box = candidates[0]
+    _guard(session)
+    if (element.CurrentProcessId != target.pid or not element.CurrentIsEnabled
+            or element.CurrentIsOffscreen or element.CurrentIsPassword
+            or uia_box(element.CurrentBoundingRectangle, target.transform) != box):
+        raise RuntimeError('TARGET_CHANGED')
+    actions = [('Invoke', 'Invoke')]
+    if role == 'checkBox':
+        actions.insert(0, ('Toggle', 'Toggle'))
+    if role == 'radioButton':
+        actions.insert(0, ('SelectionItem', 'Select'))
+    for pattern, action in actions:
+        if not element.GetCurrentPropertyValue(getattr(uia, 'UIA_Is'+pattern+'PatternAvailablePropertyId')):
+            continue
+        obj = element.GetCurrentPattern(getattr(uia, 'UIA_'+pattern+'PatternId'))
+        if obj:
+            handler = obj.QueryInterface(getattr(uia, 'IUIAutomation'+pattern+'Pattern'))
+            _guard(session)
+            getattr(handler, action)()
+            return True
+    return False
+
+
 def execute(session, step):
     op = step['op']
     if op in ('key', 'type'):
@@ -108,18 +143,26 @@ def execute(session, step):
         if not start:
             start, duration = point, 0
         check_path(session, start, point)
+        # Some GPU children only paint. Route the entire gesture to the
+        # granted top level, including the initial move, while hit-testing
+        # the actual child at every sample. Never fall back after dispatch.
+        parent = op == 'drag' and os.getenv('MAGISTER_WINDOWS_PARENT_DRAG') == '1'
         for pos in motion(start, point, duration):
-            hit = _mouse(session, pos, 0x200)  # WM_MOUSEMOVE
+            hit = _mouse(session, pos, 0x200, parent=parent)  # WM_MOUSEMOVE
+        if op == 'click' and _native_click(session, point):
+            return dict(op=op, dispatched=True, method='uia')
         if op == 'scroll':
             _mouse(session, point, 0x20a, expected=hit, delta=step['delta'])
         elif op in ('click', 'drag'):
             try:
-                _mouse(session, point, 0x201, expected=hit)  # WM_LBUTTONDOWN
+                hit = _mouse(session, point, 0x201, expected=hit, parent=parent)  # WM_LBUTTONDOWN
                 if op == 'drag':
                     check_path(session, point, step['to'])
                     for pos in motion(point, step['to'], step.get('durationMs', 300)):
                         _mouse(session, pos, 0x200, held=hit)
                 _mouse(session, pos, 0x202, held=hit)  # WM_LBUTTONUP
+                if parent:
+                    return dict(op=op, dispatched=True, method='parent')
             except Exception:
                 # Cancel a possible capture without committing a click.
                 session.target.check()

@@ -167,6 +167,14 @@ class Session:
         self.loading = None
         self.grant = None
         self.media = None
+        # A continuously animating viewport changes OCR on every sample.
+        # Keep native selectors stable while preserving all grant, mask and
+        # window geometry checks on screenshots and input.
+        self.native_controls = os.getenv('MAGISTER_NATIVE_CONTROLS') == '1'
+        self.monitor = None
+        self.regions = {}
+        self.counts = collections.Counter()
+        self.strategy = 'native'
 
     def abort_media(self):
         if self.media:
@@ -221,6 +229,19 @@ class Session:
         self.ids = identities
 
     def observe(self, request):
+        try:
+            return self._observe(request)
+        except RuntimeError as error:
+            # Only retry a read. Never resubmit a gesture, media operation,
+            # permission check or a read against a moved/pinned window.
+            if (str(error) != 'STALE_FRAME' or 'app' not in request or 'execute' in request
+                    or not self.grant or not self.grant.window or not self.target):
+                raise
+            self.check_grant()
+            self.counts['staleReads'] += 1
+            return self._observe(dict(request, fresh=True))
+
+    def _observe(self, request):
         if request.get('abortMedia'):
             self.abort_media()
             return dict(recording=False)
@@ -228,7 +249,8 @@ class Session:
             return self.execute(request['execute'])
         if request.get('checkGrant'):
             self.check_grant()
-            return dict(granted=True)
+            return dict(granted=True, inspection=dict(method=self.strategy, counts=dict(self.counts)),
+                        watchdog=self.monitor.status() if self.monitor else None)
         if request.get('checkPortal'):
             if not self.target or not getattr(self.target, 'stream', None):
                 raise RuntimeError('PORTAL_CLOSED')
@@ -238,6 +260,8 @@ class Session:
         times = dict(native=0, detection=0, ocr=0, grouping=0, capture=0)
         issues = []
         image = None
+        regions = None
+        self.strategy = 'image' if 'image' in request else 'native'
         transform = {}
         native = []
         info = None
@@ -267,7 +291,8 @@ class Session:
                 info = dict(pid=int(os.environ['MAGISTER_PID']), mode='native', sequence=1)
             else:
                 raise RuntimeError('TARGET_NOT_GRANTED')
-            if (info['mode'] == 'canvas' or info.get('liveCapture')) and self.engine is None and self.loading is None:
+            use_vision = info.get('liveCapture') and not self.native_controls
+            if info['mode'] == 'canvas' and self.engine is None and self.loading is None:
                 # Xlib imports its transport dynamically while the loader
                 # threads resolve the installed model bindings. Finish the
                 # importlib bootstrap before any of those concurrent imports.
@@ -333,12 +358,33 @@ class Session:
                     raise RuntimeError('CAPTURE_DENIED')
                 self.grant.check()
                 t = clock()
-                image, transform = live.capture(self.target, native)
-                if self.grant.masks:
-                    mask_surface(image, native[0], self.grant.masks)
-                    issues.append('capture_redacted')
-                times['capture'] = (clock()-t)*1000
-                issues += ['inferred_hierarchy', 'visual_fallback']
+                import inspection
+                scope, transform, size = live.geometry(self.target, native)
+                if use_vision:
+                    regions = inspection.plan(walk(native), size, request.get('need'))
+                if regions is not None or self.grant.masks:
+                    image, transform = live.capture(self.target, native, (scope, transform, size))
+                    self.counts['captures'] += 1
+                    if self.grant.masks:
+                        mask_surface(image, native[0], self.grant.masks)
+                        issues.append('capture_redacted')
+                    times['capture'] = (clock()-t)*1000
+                    if regions is not None:
+                        issues += ['inferred_hierarchy', 'visual_fallback']
+                    else:
+                        image = None
+                else:
+                    self.target.captured_scope = scope
+                if regions is None:
+                    self.regions.clear()
+                    self.visual.clear()
+                watch = os.getenv('MAGISTER_WATCHDOG', 'geometry')
+                if (not self.monitor and not request.get('oneShot') and watch in ('geometry', 'visual')
+                        and (self.grant.pointer or self.grant.keyboard or watch == 'visual')):
+                    from watchdog import Monitor
+                    self.monitor = Monitor(self.grant, watch)
+            elif self.grant and self.grant.sdk:
+                self.strategy = 'sdk'
             elif fixture:
                 if len(native) > 1:
                     raise RuntimeError('AMBIGUOUS_WINDOW')
@@ -374,10 +420,22 @@ class Session:
                 self.engine = vision.Engine(self.loading)
                 self.loading = None
             retain = not request.get('oneShot')
-            nodes, metrics = self.engine.inspect(image, adaptive=bool(info),
-                                                 scale=transform.get('scale', 1), cache=retain)
-            if self.engine.method != 'onnx':
-                issues.append(self.engine.method)
+            nodes, metrics = [], {}
+            if regions:
+                import inspection
+                nodes, metrics = inspection.read_regions(self.engine, image, regions, self.regions)
+                self.strategy = 'regional'
+                self.counts['reusedRegions'] += metrics['reusedRegions']
+                self.counts['ocrRegions'] += len(regions)-metrics['reusedRegions']
+            need = request.get('need')
+            if not nodes or (need and not any(n.get('name') == need for n in walk(native+nodes))):
+                self.strategy = 'full'
+                detected, full_metrics = self.engine.inspect(image, adaptive=bool(info),
+                                                    scale=transform.get('scale', 1), cache=retain)
+                nodes = detected
+                metrics.update(full_metrics)
+                if self.engine.method != 'onnx':
+                    issues.append(self.engine.method)
             times.update(metrics)
             dest = native[0] if native else root
             known = list(walk(dest['children']))
@@ -448,10 +506,12 @@ class Session:
         issues = sorted(set(issues))
         snap = dict(origin='image' if not info else 'live', coverage='unknown' if not info else
                     ('partial' if issues else 'provider'), issues=issues, spaces=spaces, root=root,
-                    capabilities=dict(inspect=True, capture=bool(image and info and 'fixture_offscreen_render' not in issues), semantic=False,
+                    capabilities=dict(inspect=True, capture=bool(info and (info.get('liveCapture') or
+                                      (image and 'fixture_offscreen_render' not in issues))), semantic=False,
                                       pointer=bool(self.grant and self.grant.pointer),
                                       keyboard=bool(self.grant and self.grant.keyboard and not self.grant.masks),
                                       record=bool(self.grant and self.grant.record)))
+        self.counts[self.strategy] += 1
         times['provider'] = (clock()-start)*1000
         notifications = getattr(self.target, 'notifications', 0)
         traversal = getattr(self.target, 'traversal', None)

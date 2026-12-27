@@ -43,6 +43,7 @@ struct Changes {
 struct Find {
     session: String,
     selector: Selector,
+    cached: Option<bool>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -152,10 +153,17 @@ impl Inspector {
             s.store.changes(p.from)
         })
     }
-    /// Find every matching node with provider evidence in the cached tree.
+    /// Look up cached nodes. A missing name can escalate to scoped vision unless cached is true.
     #[tool]
     fn magister_find(&self, Parameters(p): Parameters<Find>) -> CallToolResult {
         self.with(&p.session,|s|{
+            if !p.cached.unwrap_or(false)
+                && let Some(name) = p.selector.name.as_deref()
+                && s.store.read()?.capabilities.get("capture") == Some(&true)
+                && s.store.read()?.root.find(&p.selector).is_empty()
+            {
+                s.resolve_name(name)?;
+            }
             let snap=s.store.read()?;
             let hits=snap.root.find(&p.selector).into_iter().map(|n|json!({"id":n.id,"sources":n.sources,"confidence":n.fields.get("confidence")})).collect::<Vec<_>>();
             Ok(json!({"rev":snap.rev,"matches":hits,"ambiguous":hits.len()>1}))
@@ -164,7 +172,10 @@ impl Inspector {
     /// Read coverage, observation age, transform and local phase timings.
     #[tool]
     fn magister_status(&self, Parameters(p): Parameters<Handle>) -> CallToolResult {
-        self.with(&p.session, |s| s.status())
+        self.with(&p.session, |s| {
+            s.check_access()?;
+            s.status()
+        })
     }
     /// Execute one approved step at a known revision. Coordinates are window-local physical pixels. Verify the effect before continuing.
     #[tool]
@@ -183,7 +194,7 @@ impl Inspector {
             scenario::run(s, vec![Step::Screenshot { name: p.name }], None)
         })
     }
-    /// Start a silent scoped recording to a new .mp4 basename. Requires an explicit recording grant. Call record_stop to publish.
+    /// Start a scoped recording (silent unless app audio is explicitly granted) to a new .mp4 basename. Requires an explicit recording grant. Call record_stop to publish.
     #[tool]
     fn magister_record_start(&self, Parameters(p): Parameters<Record>) -> CallToolResult {
         self.with(&p.session, |s| {

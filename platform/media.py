@@ -1,4 +1,4 @@
-"""Operator-scoped window PNGs and silent, constant-frame-rate H.264 recordings."""
+"""Operator-scoped window PNGs and H.264 recordings. App audio requires a separate grant."""
 import json
 import math
 import os
@@ -281,6 +281,60 @@ def _encode(control, grant, target, dest, stage, fps, encoder):
                 pass
 
 
+def _check_mac_recording(grant, target):
+    from worker import walk
+    # A disappearing child can invalidate an AX traversal mid-read. Take
+    # one fresh sample immediately, only for that incomplete tree. Never
+    # retry denied access, a changed window or a visible sensitive field.
+    for attempt in range(2):
+        grant.check()
+        live.check(target)
+        target.pump()
+        roots, issues = target.native(False)
+        if any(n.get('sensitive') for n in walk(roots)):
+            raise RuntimeError('CAPTURE_REDACTED')
+        problems = set(issues) - {'polling'}
+        if problems == {'ax_partial'} and len(roots) == 1:
+            if attempt:
+                raise RuntimeError('INCOMPLETE_CAPTURE_TREE')
+            continue
+        if problems:
+            raise RuntimeError('CAPTURE_DENIED')
+        if len(roots) != 1:
+            raise RuntimeError('AMBIGUOUS_WINDOW')
+        return
+
+
+def _record_mac(control, grant, target, dest, stage, fps):
+    """Let ScreenCaptureKit synchronise a single window and its owner's audio."""
+    import ctypes as ct
+    from macos import ax
+    if grant.masks or not grant.app_audio or sys.platform != 'darwin':
+        raise RuntimeError('RECORD_DENIED')
+    width, height = _frame(grant, target).size
+    ax.magister_record_begin.argtypes = [ct.c_uint32, ct.c_char_p, ct.c_int, ct.c_int, ct.c_int]
+    ax.magister_record_begin.restype = ct.c_bool
+    ax.magister_record_end.restype = ct.c_double
+    grant.check()
+    if not ax.magister_record_begin(grant.window, os.fsencode(stage), fps, width, height):
+        raise RuntimeError('NATIVE_RECORDING_UNAVAILABLE')
+    meta = dict(name=dest.name, width=width, height=height, fps=fps, appAudio=True)
+    try:
+        grant.check()
+        print(json.dumps(dict(meta, recording=True)), flush=True)
+        while not control.done.wait(.05):
+            _check_mac_recording(grant, target)
+        if control.stop is None:
+            raise RuntimeError('RECORDING_ABORTED')
+    finally:
+        seconds = ax.magister_record_end()
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise RuntimeError('NATIVE_RECORDING_FAILED')
+    _frame(grant, target)
+    size = _publish(grant, stage, dest)
+    return dict(meta, recording=False, durationMs=round(seconds*1000), bytes=size)
+
+
 def _record():
     from grants import Grant
     from worker import platform_api
@@ -291,11 +345,13 @@ def _record():
         raise RuntimeError('GRANT_REVOKED')
     dest = _destination(grant, request['name'], '.mp4')
     encoder = shutil.which(os.environ.get('MAGISTER_FFMPEG', 'ffmpeg'))
-    if not encoder:
+    if not encoder and not grant.app_audio:
         raise RuntimeError('FFMPEG_UNAVAILABLE')
     target = platform_api().Target(dict(pid=grant.pid, mode='native',
                                         liveCapture=True, handle=grant.window))
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        if grant.app_audio:
+            return _record_mac(control, grant, target, dest, Path(tmp)/'take.mp4', request['fps'])
         return _encode(control, grant, target, dest, Path(tmp)/'take.mp4', request['fps'], encoder)
 
 

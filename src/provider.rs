@@ -78,6 +78,8 @@ impl Worker {
             ("worker", include_str!("../platform/worker.py")),
             ("grants", include_str!("../platform/grants.py")),
             ("live", include_str!("../platform/live.py")),
+            ("inspection", include_str!("../platform/inspection.py")),
+            ("watchdog", include_str!("../platform/watchdog.py")),
             ("media", include_str!("../platform/media.py")),
             ("interaction", include_str!("../platform/interaction.py")),
             (
@@ -224,6 +226,7 @@ pub struct Session {
     startup_recovery: Option<String>,
     grant: Option<Value>,
     recording: bool,
+    diagnostics: Value,
 }
 fn decode(mut v: Value, id: &str, scope: &str, rev: i64, start: Instant) -> Result<Snapshot> {
     ensure!(v.is_object(), "INVALID_PROVIDER_RESPONSE");
@@ -291,6 +294,7 @@ impl Session {
             startup_recovery,
             grant: r.get("grant").cloned(),
             recording: false,
+            diagnostics: Value::Null,
             times,
         })
     }
@@ -314,10 +318,8 @@ impl Session {
     pub fn check_access(&mut self) -> Result<()> {
         if self.grant.is_some() {
             let worker = self.worker.as_mut().context("GRANT_REVOKED")?;
-            ensure!(
-                worker.request(&json!({"checkGrant":true}))?["granted"] == true,
-                "GRANT_REVOKED"
-            );
+            self.diagnostics = worker.request(&json!({"checkGrant":true}))?;
+            ensure!(self.diagnostics["granted"] == true, "GRANT_REVOKED");
         } else if self.store.transform()["capture"] == "portal" {
             let worker = self.worker.as_mut().context("PORTAL_CLOSED")?;
             ensure!(
@@ -326,6 +328,12 @@ impl Session {
             );
         }
         Ok(())
+    }
+    pub fn resolve_name(&mut self, name: &str) -> Result<()> {
+        self.target["need"] = name.into();
+        let result = self.refresh(true);
+        self.target.as_object_mut().unwrap().remove("need");
+        result
     }
     pub fn refresh(&mut self, fresh: bool) -> Result<()> {
         let result = self.observe(fresh);
@@ -380,6 +388,10 @@ impl Session {
         let mut status = json!({"session":s.session,"rev":s.rev,"observedMs":s.observed_ms,"ageMs":self.start.elapsed().as_millis() as i64-s.observed_ms,
             "coverage":s.coverage,"issues":s.issues,"spaces":s.spaces,"capabilities":s.capabilities,"transform":self.store.transform(),"timingsMs":self.times,"notifications":self.notifications,"traversal":self.traversal});
         status["recording"] = self.recording.into();
+        if self.grant.is_some() {
+            status["inspection"] = self.diagnostics["inspection"].clone();
+            status["watchdog"] = self.diagnostics["watchdog"].clone();
+        }
         if let Some(reason) = &self.startup_recovery {
             status["startupRecovery"] = reason.as_str().into();
         }

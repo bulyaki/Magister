@@ -98,6 +98,7 @@ class Permissions(unittest.TestCase):
         recording = grants.Grant('Editor')
         self.assertEqual(recording.output, str(output))
         self.assertTrue(recording.record)
+        self.assertFalse(recording.app_audio or recording.public()['appAudio'])
         self.assertFalse(recording.keyboard or recording.pointer)
         recording.check()
         output.rename(output.with_name('original'))
@@ -111,6 +112,24 @@ class Permissions(unittest.TestCase):
         grants.manage(self.revoke)
         with self.assertRaisesRegex(RuntimeError, '^GRANT_REVOKED$'):
             recording.check()
+
+    def test_app_audio_is_separate_and_unmasked(self):
+        args = dict(self.issue, window=31, output=str(self.directory.parent/'media'), appAudio=True)
+        for request in (args, dict(args, record=True, masks=[[1, 2, 3, 4]]),
+                        dict(args, record=True, appAudio=1)):
+            with self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
+                grants.manage(request)
+        if sys.platform != 'darwin':
+            with self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
+                grants.manage(dict(args, record=True))
+            return
+        grant = grants.manage(dict(args, record=True))
+        self.assertTrue(grant['appAudio'])
+        session = grants.Grant('Editor')
+        self.assertTrue(session.app_audio)
+        grants.manage(self.revoke)
+        with self.assertRaisesRegex(RuntimeError, '^GRANT_REVOKED$'):
+            session.check()
 
     def test_output_separate_from_registry(self):
         with self.assertRaisesRegex(RuntimeError, '^OUTPUT_DIRECTORY_UNSAFE$'):

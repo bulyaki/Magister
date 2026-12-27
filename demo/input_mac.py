@@ -27,6 +27,14 @@ class Pad(A.NSView):
         else:
             self.typed += event.characters()
             self.result.setStringValue_(self.typed)
+            if self.typed.endswith('Warning!'):
+                rect = self.window().frame()
+                panel = self.panel = A.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                    ((rect.origin.x+30, rect.origin.y+100), (110, 50)),
+                    A.NSWindowStyleMaskNonactivatingPanel, A.NSBackingStoreBuffered, False)
+                panel.setLevel_(A.NSFloatingWindowLevel)
+                panel.orderFrontRegardless()
+                panel.performSelector_withObject_afterDelay_('orderOut:', None, 2.0)
 
 
 class Delegate(A.NSObject):

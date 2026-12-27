@@ -59,6 +59,20 @@ class Target:
         if 'error' in result:
             raise RuntimeError(result['error'])
         self.traversal = result.get('traversal', {})
+        if self.handle and len(result['roots']) > 1:
+            # A tooltip or recording indicator can add AX windows at any
+            # time. Keep only a unique exact match for the granted Quartz
+            # window. Capture still checks its PID, ID and geometry twice.
+            import live
+            from worker import walk
+            roots = result['roots']
+            if any(n.get('sensitive') for n in walk(roots)):
+                raise RuntimeError('CAPTURE_REDACTED')
+            frame = live._mac(self)
+            matched = [r for r in roots if tuple(r.get('box', ())) == frame]
+            if len(matched) != 1:
+                raise RuntimeError('AMBIGUOUS_WINDOW')
+            result['roots'] = matched
         windows = []
         for root in result['roots']:
             if 'box' not in root:

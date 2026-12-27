@@ -53,9 +53,12 @@ enum Cmd {
         /// Private absolute output directory for PNG screenshots.
         #[arg(long, requires = "window")]
         output: Option<String>,
-        /// Permit silent MP4 recording to the approved output directory.
+        /// Permit MP4 recording (silent by default) to the approved output directory.
         #[arg(long, requires = "output")]
         record: bool,
+        /// Include the granted application's audio using ScreenCaptureKit (macOS 15+).
+        #[arg(long, requires = "record", conflicts_with = "mask")]
+        record_app_audio: bool,
         /// Black out a window-local pixel rectangle before inference. Repeatable.
         #[arg(long, requires = "window", value_name = "X,Y,W,H", value_parser = rectangle)]
         mask: Vec<[u32; 4]>,
@@ -198,11 +201,12 @@ fn run() -> Result<()> {
             keyboard,
             output,
             record,
+            record_app_audio,
             mask,
             sdk,
         } => manage(json!({
             "op":"grant", "app":app, "pid":pid, "ttl":ttl, "window":window, "masks":mask, "sdk":sdk,
-            "pointer":pointer, "keyboard":keyboard, "output":output, "record":record
+            "pointer":pointer, "keyboard":keyboard, "output":output, "record":record, "appAudio":record_app_audio
         })),
         Cmd::Grants => manage(json!({"op":"list"})),
         Cmd::Revoke { app } => manage(json!({"op":"revoke","app":app})),

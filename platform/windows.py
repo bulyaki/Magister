@@ -1,5 +1,6 @@
-"""Direct UIAutomationCore reads and window-scoped GDI capture."""
+"""Direct UIAutomationCore reads and window-scoped GDI or GPU capture."""
 import ctypes as ct
+import os
 from ctypes import wintypes as wt
 import sys
 from threading import Lock
@@ -15,6 +16,7 @@ user = ct.windll.user32
 kernel = ct.windll.kernel32
 kernel.OpenProcess.restype = wt.HANDLE
 user.GetWindow.restype = wt.HWND
+user.GetForegroundWindow.restype = wt.HWND
 user.MonitorFromWindow.restype = wt.HANDLE
 user.SetThreadDpiAwarenessContext.restype = wt.HANDLE
 # UIA returns physical screen pixels. Avoid DPI virtualization of HWND rectangles.
@@ -77,12 +79,25 @@ def owner(handle):
     return pid.value
 
 
-def app_windows(pid, parent=None):
+def app_windows(pid, parent=None, *, pinned=None):
     windows = []
 
     @ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def visit(handle, context):
         if owner(handle) == pid and user.IsWindowVisible(wt.HWND(handle)):
+            # A window-scoped PrintWindow read excludes detached peers
+            # (renderer helpers, tooltip and its shadows). Require exact
+            # disjoint bounds and keep modal/foreground peers in scope.
+            if pinned and handle != pinned:
+                rect, frame, overlap = wt.RECT(), wt.RECT(), wt.RECT()
+                h = wt.HWND(handle)
+                if (user.IsWindowEnabled(wt.HWND(pinned))
+                        and handle != user.GetForegroundWindow()
+                        and user.GetWindowRect(h, ct.byref(rect))
+                        and rect.right > rect.left and rect.bottom > rect.top
+                        and user.GetWindowRect(wt.HWND(pinned), ct.byref(frame))
+                        and not user.IntersectRect(ct.byref(overlap), ct.byref(rect), ct.byref(frame))):
+                    return True
             if parent is None:
                 if not user.GetWindow(wt.HWND(handle), 4):
                     windows.append(handle)
@@ -136,7 +151,9 @@ class Target:
         self.cache.TreeScope = uia.TreeScope_Subtree
         self.cache.TreeFilter = self.api.RawViewCondition
         for prop in ('Name', 'ControlType', 'BoundingRectangle', 'IsEnabled', 'IsOffscreen',
-                     'IsPassword', 'ProcessId', 'RuntimeId', 'NativeWindowHandle'):
+                     'IsPassword', 'ProcessId', 'RuntimeId', 'NativeWindowHandle',
+                     'IsTogglePatternAvailable', 'ToggleToggleState',
+                     'IsSelectionItemPatternAvailable', 'SelectionItemIsSelected'):
             self.cache.AddProperty(getattr(uia, 'UIA_'+prop+'PropertyId'))
         self.branches = Branches()
         self.elements = {}
@@ -210,8 +227,10 @@ class Target:
         self.check()
         self.seen, pending = self.listener.take()
         geometry = self.geometry()
-        owned = app_windows(self.pid, self.hwnd)
+        pinned = self.hwnd if self.live_capture else None
+        owned = app_windows(self.pid, self.hwnd, pinned=pinned)
         elements = {}
+        self.button_centres = {}
         remaining = 50000
         issues = [] if self.events else ['polling']
 
@@ -254,6 +273,18 @@ class Target:
                 n['box'] = uia_box(r, mapping)
             if not n['sensitive']:
                 n['name'] = el.CachedName or ''
+                # Unsupported UIA properties can return the default value
+                # for Off. Require an advertised pattern before using it.
+                if el.GetCachedPropertyValue(uia.UIA_IsTogglePatternAvailablePropertyId):
+                    state = el.GetCachedPropertyValue(uia.UIA_ToggleToggleStatePropertyId)
+                    if state in (0, 1):
+                        n['checked'] = bool(state)
+                elif el.GetCachedPropertyValue(uia.UIA_IsSelectionItemPatternAvailablePropertyId):
+                    n['checked'] = bool(el.GetCachedPropertyValue(uia.UIA_SelectionItemIsSelectedPropertyId))
+                if (self.live_capture and role in ('button', 'checkBox', 'radioButton')
+                        and n['enabled'] and n['visible'] is not False and n.get('box')):
+                    x, y, w, h = n['box']
+                    self.button_centres.setdefault((x+w//2, y+h//2), []).append((el, role, n['box']))
                 children = el.GetCachedChildren()
                 if children:
                     for i in range(children.Length):
@@ -295,9 +326,31 @@ class Target:
             root = self.api.ElementFromHandleBuildCache(self.hwnd, self.cache)
         bounds = root.CachedBoundingRectangle
         mapping = uia_transform(bounds, geometry[1])
+        # Some custom providers expose only the client rectangle as their
+        # UIA root. PrintWindow and pointer grants use the outer HWND.
+        # Accept only an exact client match, independently measured by Win32.
+        outer = geometry[0]
+        client_root = False
+        if self.live_capture and (bounds.left, bounds.top, bounds.right, bounds.bottom) != outer:
+            hwnd = wt.HWND(self.hwnd)
+            client, origin = wt.RECT(), wt.POINT()
+            if not user.GetClientRect(hwnd, ct.byref(client)) or not user.ClientToScreen(hwnd, ct.byref(origin)):
+                raise RuntimeError('STALE_FRAME')
+            if ((origin.x, origin.y, origin.x + client.right, origin.y + client.bottom) !=
+                    (bounds.left, bounds.top, bounds.right, bounds.bottom)):
+                raise RuntimeError('STALE_FRAME')
+            mapping['origin'] = list(outer[:2])
+            client_root = True
         tree = walk(root, 0)
         if not tree:
             raise RuntimeError('TARGET_CHANGED')
+        if client_root:
+            tree['box'] = [0, 0, outer[2]-outer[0], outer[3]-outer[1]]
+        if self.live_capture and not tree['sensitive'] and tree['role'] == 'window':
+            caption = ct.create_unicode_buffer(4097)
+            if user.GetWindowTextW(wt.HWND(self.hwnd), caption, len(caption)) and caption.value != tree.get('name'):
+                tree.update(name=caption.value, fieldSource={'name': 'system'})
+                tree['sources'].append('system')
         if not tree["children"] and (root.CachedIsOffscreen or not user.IsWindowVisible(wt.HWND(self.hwnd))):
             issues.append('offscreen_window')
             handle = user.GetWindow(wt.HWND(self.hwnd), 5)
@@ -322,7 +375,7 @@ class Target:
             roots.append(child)
             transforms.append(mapping)
         self.check()
-        if owned != app_windows(self.pid, self.hwnd) or geometry != self.geometry():
+        if owned != app_windows(self.pid, self.hwnd, pinned=pinned) or geometry != self.geometry():
             raise RuntimeError('STALE_FRAME')
         self.transform = dict(windows=transforms) if owned else transforms[0]
         self.owned = owned
@@ -341,6 +394,23 @@ class Target:
         w, h = rect[2]-rect[0], rect[3]-rect[1]
         if w*h > 20000000 or min(w, h) <= 0:
             raise RuntimeError('SIZE_LIMIT')
+        library = os.environ.get('MAGISTER_WINDOWS_CAPTURE_DLL')
+        if self.live_capture and library:
+            if not os.path.isabs(library) or not user.IsWindowVisible(handle):
+                raise RuntimeError('CAPTURE_DENIED')
+            if not hasattr(self, '_gpu'):
+                self._gpu = ct.WinDLL(library).magister_capture_window
+                self._gpu.argtypes = [wt.HWND, wt.DWORD, ct.c_int, ct.c_int, ct.c_void_p]
+                self._gpu.restype = ct.c_int
+            pixels = ct.create_string_buffer(w*h*4)
+            error = self._gpu(handle, self.pid, w, h, pixels)
+            if error:
+                raise RuntimeError('WINDOW_CAPTURE_FAILED_'+str(error))
+            self.check()
+            if (rect, dpi) != self.geometry():
+                raise RuntimeError('STALE_FRAME')
+            return Image.frombytes('RGB', (w, h), pixels.raw, 'raw', 'BGRX'), dict(
+                origin=list(rect[:2]), scale=dpi/96)
         # A top-down BI_RGB DIB receives physical pixels without loading the
         # CLR, encoding a PNG, or copying through a managed byte array.
         gdi = ct.windll.gdi32

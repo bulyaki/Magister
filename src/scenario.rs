@@ -243,7 +243,12 @@ impl Plan<'_> {
                     ensure!((1..=100).contains(&delta.unsigned_abs()), "INVALID_SCROLL");
                 }
                 let ms = duration_ms.unwrap_or(if matches!(step, Drag { .. }) { 300 } else { 0 });
-                ensure!(ms <= 3000, "INVALID_DURATION");
+                let limit = if matches!(step, Drag { .. }) {
+                    10_000
+                } else {
+                    3000
+                };
+                ensure!(ms <= limit, "INVALID_DURATION");
                 ms
             }
             Key { key } => {
@@ -348,6 +353,14 @@ fn observe(
     deadline: Instant,
     is_wait: bool,
 ) -> Result<Value> {
+    // Validate the caller's revision before enriching a read-only assertion.
+    // Visual evidence may itself create a new revision.
+    if let Some(name) = target.name.as_deref()
+        && s.store.read()?.capabilities.get("capture") == Some(&true)
+        && s.store.read()?.root.find(target).is_empty()
+    {
+        s.resolve_name(name)?;
+    }
     loop {
         let snapshot = s.store.read()?;
         match snapshot.root.find(target).as_slice() {
@@ -373,7 +386,11 @@ fn observe(
         }
         thread::sleep(remaining.min(Duration::from_millis(100)));
         s.check_access()?;
-        s.refresh(true)?;
+        if let Some(name) = target.name.as_deref() {
+            s.resolve_name(name)?;
+        } else {
+            s.refresh(true)?;
+        }
     }
 }
 
@@ -463,7 +480,18 @@ pub fn run(s: &mut Session, steps: Vec<Step>, rev: Option<i64>) -> Result<Value>
                         | Step::RecordStop {}
                 )
             {
-                s.refresh(true)?;
+                let selector = match step {
+                    Step::Click { target, .. }
+                    | Step::Drag { target, .. }
+                    | Step::Move { target, .. }
+                    | Step::Scroll { target, .. } => target.as_ref(),
+                    _ => None,
+                };
+                if let Some(name) = selector.and_then(|v| v.name.as_deref()) {
+                    s.resolve_name(name)?;
+                } else {
+                    s.refresh(true)?;
+                }
             }
             let observed_rev = s.store.read()?.rev;
             ensure!(

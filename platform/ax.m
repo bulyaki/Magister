@@ -58,7 +58,7 @@ bool magister_open(pid_t pid) {
         app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, 0.4);
         attributes = @[@"AXRole", @"AXSubrole", @"AXTitle", @"AXEnabled", @"AXChildren",
-                       @"AXPosition", @"AXSize", @"AXExpanded", @"AXDescription"];
+                       @"AXPosition", @"AXSize", @"AXExpanded", @"AXDescription", @"AXValue"];
         if (AXObserverCreateWithInfoCallback(pid, changed, &observer) == kAXErrorSuccess) {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer),
                                kCFRunLoopDefaultMode);
@@ -157,8 +157,21 @@ static NSDictionary *walk(id element, int depth,
             if ([title isKindOfClass:NSString.class] && [title length]) { node[@"name"] = title; break; }
         }
     }
+    // AppKit labels often have no title. Only read a static label's string,
+    // never copy an editable field value into the document.
+    if (!secret && !node[@"name"] && [v[0] isEqual:@"AXStaticText"] &&
+        [v[9] isKindOfClass:NSString.class] && [v[9] length] && [v[9] length] <= 4096)
+        node[@"name"] = v[9];
     if ([v[3] isKindOfClass:NSNumber.class]) node[@"enabled"] = @([v[3] boolValue]);
     if ([v[7] isKindOfClass:NSNumber.class]) node[@"expanded"] = @([v[7] boolValue]);
+    // A JUCE toggle can be exposed as a push button with a textual
+    // On/Off value. Never export arbitrary field contents as toggle state.
+    if (!secret && ([v[0] isEqual:@"AXButton"] || [v[0] isEqual:@"AXCheckBox"] ||
+                    [v[0] isEqual:@"AXRadioButton"])) {
+        id state = v[9];
+        if ([state isEqual:@"On"] || [state isEqual:@1]) node[@"checked"] = @YES;
+        if ([state isEqual:@"Off"] || [state isEqual:@0]) node[@"checked"] = @NO;
+    }
     CGPoint p;
     CGSize size;
     if (value(v[5], kAXValueCGPointType, &p) && value(v[6], kAXValueCGSizeType, &size)) {
@@ -366,4 +379,100 @@ const void *magister_capture(CGWindowID handle, Surface *out) {
         }
         return NULL;
     }
+}
+
+// Native recording is opt-in, runs in the dedicated recorder process and
+// never uses a display filter. The operator grants audio for the owning app.
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+#import <AVFoundation/AVFoundation.h>
+API_AVAILABLE(macos(15.0))
+@interface MagisterRecording : NSObject <SCRecordingOutputDelegate, SCStreamDelegate>
+@property(atomic) BOOL failed;
+@property(atomic) BOOL started;
+@property(atomic) BOOL finished;
+@property(nonatomic,strong) SCStream *stream;
+@property(nonatomic,strong) SCRecordingOutput *output;
+@end
+
+@implementation MagisterRecording
+- (void)recordingOutputDidStartRecording:(SCRecordingOutput *)output { self.started = YES; }
+- (void)recordingOutputDidFinishRecording:(SCRecordingOutput *)output { self.finished = YES; }
+- (void)recordingOutput:(SCRecordingOutput *)output didFailWithError:(NSError *)error { self.failed = YES; }
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { self.failed = YES; }
+@end
+
+static MagisterRecording *take API_AVAILABLE(macos(15.0));
+
+static BOOL awaitRecording(BOOL starting) API_AVAILABLE(macos(15.0)) {
+    NSTimeInterval until = NSProcessInfo.processInfo.systemUptime + 5;
+    while (take && !take.failed && NSProcessInfo.processInfo.systemUptime < until) {
+        if (starting ? take.started : take.finished) return YES;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .01, false);
+    }
+    return NO;
+}
+#endif
+
+bool magister_record_begin(CGWindowID handle, const char *path, int fps, int width, int height) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    @autoreleasepool {
+        if (@available(macOS 15.0, *)) {
+            if (take || !path || !handle || !magister_alive() || !CGPreflightScreenCaptureAccess()
+                    || fps < 1 || fps > 30) return false;
+            magister_prepare(handle);
+            if (!pending || requested != handle || !awaitCapture(pending)) return false;
+            pending = nil;
+            SCWindow *window = selected;
+            selected = nil;
+            if (!window || !magister_alive() || window.windowID != handle ||
+                window.owningApplication.processID != target.processIdentifier) return false;
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+            if (lround(window.frame.size.width*filter.pointPixelScale) != width ||
+                lround(window.frame.size.height*filter.pointPixelScale) != height) return false;
+            SCStreamConfiguration *config = [SCStreamConfiguration new];
+            config.width = width;
+            config.height = height;
+            config.showsCursor = NO;
+            config.includeChildWindows = NO;
+            config.ignoreShadowsSingleWindow = YES;
+            config.minimumFrameInterval = CMTimeMake(1, fps);
+            config.capturesAudio = YES;
+            config.captureMicrophone = NO;
+            config.sampleRate = 48000;
+            config.channelCount = 2;
+            SCRecordingOutputConfiguration *file = [SCRecordingOutputConfiguration new];
+            file.outputURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+            file.outputFileType = AVFileTypeMPEG4;
+            file.videoCodecType = AVVideoCodecTypeH264;
+            take = [MagisterRecording new];
+            take.output = [[SCRecordingOutput alloc] initWithConfiguration:file delegate:take];
+            take.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:take];
+            NSError *error = nil;
+            if (![take.stream addRecordingOutput:take.output error:&error]) return false;
+            [take.stream startCaptureWithCompletionHandler:^(NSError *err) {
+                if (err) take.failed = YES;
+            }];
+            return awaitRecording(YES);
+        }
+    }
+#endif
+    return false;
+}
+
+double magister_record_end(void) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    @autoreleasepool {
+        if (@available(macOS 15.0, *)) {
+            if (!take) return 0;
+            [take.stream stopCaptureWithCompletionHandler:^(NSError *err) {
+                if (err) take.failed = YES;
+            }];
+            BOOL ok = awaitRecording(NO);
+            double duration = ok ? CMTimeGetSeconds(take.output.recordedDuration) : 0;
+            take = nil;
+            return duration;
+        }
+    }
+#endif
+    return 0;
 }

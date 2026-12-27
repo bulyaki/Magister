@@ -4,7 +4,7 @@
 
 Magister gives an AI agent a structured view of a desktop application. Ask for a window tree, find a control by role or label, and retrieve just the changes since a known revision. It runs locally on macOS, Windows and Linux.
 
-**The developer preview is read-only by default.** An operator can grant an individual window access to pointer events, keyboard input, PNG screenshots and silent MP4 recordings. The CLI and MCP server run the same bounded [scenarios](#run-an-automation-scenario).
+**The developer preview is read-only by default.** An operator can grant an individual window access to pointer events, keyboard input, PNG screenshots and MP4 recordings. Audio is off by default. The CLI and MCP server run the same bounded [scenarios](#run-an-automation-scenario).
 
 | Source | What Magister reads |
 | --- | --- |
@@ -74,8 +74,19 @@ export MAGISTER_GRANTS="$HOME/.magister-grants"
 A watch stream starts with a complete baseline. Subsequent lines are ordered deltas or new snapshots after a reset. Use a new log filename each time. Omit --out for stdout. A snapshot file is replaced atomically. Use --subtree ID or --outline for compact views. Use MCP to retain references across requests.
 
 * **macOS** requires Accessibility permission for the launching application. Screen recording permission is separate. Window capture uses ScreenCaptureKit on macOS 14 or later. The native bridge ships inside the binary. Installing the matching libmagister_ax.dylib beside the executable allows reuse of the validated library on the same filesystem.
-* **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The WinForms fixture uses pythonnet. The provider uses GDI for window capture.
+* **Windows** requires an interactive desktop at a compatible integrity level. Native reads use comtypes. The WinForms fixture uses pythonnet. Window capture defaults to GDI. For an application that ignores posted button clicks, set `MAGISTER_WINDOWS_UIA_CLICK=1` before starting Magister. This permits UI Automation actions at the exact centre of a unique enabled button, checkbox or radio button in an unmasked window. Verify the state change after each action.
 * **Linux** needs a running accessibility bus and PyGObject bindings for AT-SPI2. For StudioDemo install GTK 3 and Cairo bindings. On Debian use python3-gi, gir1.2-atspi-2.0, at-spi2-core, gir1.2-gtk-3.0 and python3-gi-cairo. Use the matching system Python or create a venv with --system-site-packages. For a known X11 window, Magister uses libxcb and libxcb-composite when available (Debian packages libxcb1 and libxcb-composite0). It uses python-xlib for window discovery and as a fallback when the native bindings cannot load. On Wayland, Magister queries Sway for each window or uses GDK's monitor scale when all outputs agree. Check `transform` and `unverified_scale` before relying on pixel coordinates.
+
+For GPU surfaces on Windows, an optional Windows Graphics Capture bridge can capture the granted HWND. Build it in a trusted output directory from an x64 Visual Studio developer prompt with the Windows SDK installed.
+
+```bat
+cl /std:c++20 /EHsc /W4 /O2 /LD path\to\platform\windows_capture.cpp /Fe:windows_capture.dll /link d3d11.lib dwmapi.lib windowsapp.lib user32.lib
+set "MAGISTER_WINDOWS_CAPTURE_DLL=%CD%\windows_capture.dll"
+```
+
+The DLL path is an operator setting. Use only an absolute path to a trusted build. A capture failure stops the observation. A successful capture can still contain a blank child surface, so verify the pixels that matter to the scenario.
+
+For a GPU child surface whose gestures belong to its top-level window, set `MAGISTER_WINDOWS_PARENT_DRAG=1` before starting Magister. This routes drags to the granted window in its own client coordinates. Hit testing still checks that each point belongs to the granted process and window. Leave this unset for applications that handle drags directly in the child control.
 
 ### Manage permissions
 
@@ -98,6 +109,20 @@ To add local OCR and detection, create a fresh grant with a decimal CGWindowID, 
 Each optional `--mask x,y,width,height` blacks out pixels before recognition and suppresses overlapping or unlocated native labels, keys and values. Masks stay at fixed positions. Recheck them when content moves. Capture requires a single visible native window with verifiable ownership, scale and matching geometry. Sensitive controls, incomplete native evidence and ambiguous windows can prevent capture. Linux requires local X11, XRes 1.2, python-xlib and Composite. General Wayland window grants are refused because the portal source cannot yet be tied to the requested window. The separate StudioDemo portal test remains available.
 
 A cooperating app can instead expose a single surface with the [integration SDK](sdk/README.md). Use `grant --app Editor --pid 12345 --sdk /absolute/private/endpoint` for that surface alone. The SDK supports Python and a [C ABI with C++, Swift, C# and Node.js bindings](sdk/native/README.md). A publisher can send keyed edits and hide sensitive subtrees. This mode needs no screen capture. See [measured SDK latency](docs/Benchmarks.md#live-application-and-sdk-inspection).
+
+### Automatic inspection and the parallel watchdog
+
+A pinned snapshot and cached lookups reuse the session document after an access check. A refresh checks the authorised source again. SDK grants use the publisher alone. Native grants use the platform accessibility tree. A window grant lets the inspector escalate within that window automatically.
+
+1. Verify the window, native controls and geometry. Keep native evidence when the controls are already labelled. Masks still require a validated capture and redaction.
+2. For generic list rows such as “Row 1” or unlabelled wide buttons, recognise text in the unresolved rectangles. Magister captures the approved window and crops locally. It reuses OCR results only for matching masked pixels at the same coordinates.
+3. Run full-window recognition if there are no usable native labels or candidate regions, if regional recognition finds nothing, if the region budget is exceeded, or if a requested name still cannot be found. The budget is 12 regions and 40% of the window area. Missing permissions and sensitive fields stop inspection. They never authorise broader access.
+
+This is a heuristic. Small icons and custom canvases can still be incomplete. An agent can request a specific name with `magister_find` or inspect an explicitly authorised screenshot if local recognition leaves ambiguity. No pixels are sent to an external model. Use `magister_status.inspection` for the most recent method and cumulative inspection counts. Explicit screenshots, watchdog captures and video frames are separate.
+
+Persistent input sessions automatically monitor window stacking in a separate process. Set `MAGISTER_WATCHDOG=visual` before starting Magister to also sample the granted window about every five seconds and on new overlaps, with a one-second minimum interval. The watchdog checks for common English warning words in masked screenshots. It reports rectangles relative to the target in desktop coordinate units, without exporting other windows' titles, pixels or text. Window bounds can include transparent or harmless floating controls. On X11 the window manager must publish its stacking order.
+
+Read `magister_status.watchdog` for state, sample age, current overlaps, warning flag, alerts and failure counts. The monitor is advisory. A covered corner need not block an unrelated click. Per-event input checks still apply independently. A missing or unavailable monitor cannot confirm a clear desktop. Set `MAGISTER_WATCHDOG=off` to disable monitoring.
 
 ### Inspect a custom canvas
 
@@ -158,15 +183,43 @@ A scenario file contains `steps` and optional `name` and `app`. An app in the fi
 
 | Operation | Fields |
 | --- | --- |
-| `move`, `click`, `drag`, `scroll` | Provide either a unique `target` selector or a window-local physical pixel `point` such as `[230,140]`. Drag needs `to`. Scroll needs a signed nonzero `delta` up to 100 lines. Optional `durationMs` up to 3000 controls movement. |
+| `move`, `click`, `drag`, `scroll` | Provide either a unique `target` selector or a window-local physical pixel `point` such as `[230,140]`. Drag needs `to`. Scroll needs a signed nonzero `delta` up to 100 lines. Optional `durationMs` controls movement, up to 10000 for a drag and 3000 for other operations. |
 | `type`, `key` | Supply `text` of 1–256 printable characters or a single `key` such as `escape`, `tab`, `enter`, `space`, `backspace`, `delete`, the four arrow names, `home`, `end`, `pageup` or `pagedown`. |
 | `wait`, `assert` | Supply `target`, optional `expect` such as `{"enabled":true}` or `{"exists":false}` and optional `timeoutMs`. Wait defaults to 2500 ms and assert checks once by default. |
 | `cue` | Optional `label` and `holdMs` up to 60000. A cue pauses the scenario. It does not generate narration. |
 | `screenshot`, `recordStart`, `recordStop` | Supply a new `name` for PNG or MP4. Start accepts `fps` from 1 to 30, default 10. Stop takes no arguments. Pair starts and stops in CLI files. |
 
-Targets use exact selector fields such as `{"name":"Export","role":"button"}`. Confirm visible effects with a subsequent wait or assertion. A successful dispatch only confirms that Magister sent an event. For input, macOS uses PID-directed AppKit/Quartz events, Windows uses window messages and Linux uses X11 SendEvent. Some toolkits ignore directed events. Wayland input is unsupported. The pointer shown in a recording follows Magister's events independently of the physical mouse.
+Targets use exact selector fields such as `{"name":"Export","role":"button"}`. Confirm visible effects with a subsequent wait or assertion. A successful dispatch only confirms that Magister sent an event. For input, macOS uses PID-directed AppKit/Quartz events, Windows uses window messages and Linux uses X11 SendEvent. Some toolkits ignore directed events. Wayland input is unsupported. The pointer in a silent recording follows Magister’s events independently of the physical mouse.
 
-Recording needs FFmpeg with libx264. The encoder holds previous frames when capture is slower than the configured frame rate. Check `samples` for fresh window captures and `frames` for encoded frames. See the [measured Spherify tour](docs/Benchmarks.md#spherify-window-automation). To exercise real events on a Mac test desktop with Accessibility, Screen Recording and event posting allowed, run `python scripts/verify_input_mac.py`. This launches and closes its own test window.
+Silent recording needs FFmpeg with libx264. The encoder holds previous frames when capture is slower than the configured frame rate. Check `samples` for fresh window captures and `frames` for encoded frames. See the [measured Spherify tour](docs/Benchmarks.md#spherify-window-automation). To exercise real events on a Mac test desktop with Accessibility, Screen Recording and event posting allowed, run `python scripts/verify_input_mac.py`. This launches and closes its own test window.
+
+### Following a live desktop application
+
+To explicitly suppress visual recognition, set `MAGISTER_NATIVE_CONTROLS=1` before starting a new session with a window grant. Magister keeps checking the window and any masks, but uses only accessibility data for the control tree. Explicit screenshots remain available. On macOS the `checked` property reports the state of supported native toggles, including JUCE buttons reporting On or Off.
+
+On macOS 15 or later, add `--record-app-audio` to a new `--record` grant to use ScreenCaptureKit for the granted window and audio from its owning application. Other windows of that application can contribute sound. This path excludes microphone input, child windows and cursor overlays. It requires an unmasked window. The frame rate is a target and the file uses native timestamps. Withdrawing the grant discards the unpublished take. Existing grants stay silent.
+
+### Spherify performance acceptance test
+
+The [Mac test driver](scripts/spherify_performance.py) launches the installed Spherify in an isolated home, copies a local project into it and seeds that copy as the recent project. It copies the local plug-in registry so that previously quarantined plug-ins stay excluded. The test profile also excludes the system Massive VST3 because its scanner crashed on shutdown with Massive 1.7.0. The original registry is never written.
+
+The driver grants pointer and screenshot access to the new window only. Magister reads the title with OCR, opens the recent item, starts playback, selects Stage and maximises the 3D viewport. The driver checks preset states, camera movement and transport progress until playback stops. It revokes the grant and closes its own process. All interactions use Magister. Spherify’s MCP server stays disabled.
+
+Use the default English layout at 1440 × 952 captured pixels, with live acoustic propagation enabled by the Spherify licence. Close any existing Spherify instance first. Leave the window in the foreground. The fixture is a 252.88-second project named `Tea With Uncertainty.spherify` with copied stems, the default layout and simulation initially off. The audio and project are local and are not distributed here.
+
+```sh
+scripts/mac python scripts/spherify_performance.py "/path/to/Tea With Uncertainty.spherify"
+```
+
+The driver uses one automatic inspection session with visual monitoring. It saves refresh times and watchdog counters in `inspection.json`, along with screenshots and JSON evidence and prints the new run directory under `AGENT_BUILD_DIR`. Its bounded Python loop coordinates short Magister scenarios. It refreshes a stale observation only when the report confirms no step ran. Process launch and grant management stay with the local operator.
+
+On Windows use the [Windows driver](scripts/spherify_windows.py) on a 100% scale interactive desktop. Close any existing Spherify instance, disable its MCP server, and use a local copy of the project with FLAC stems. Configure the capture DLL as above and set `AGENT_BUILD_DIR` to a private writable directory. The driver backs up the user settings there, temporarily seeds the recent list with a disposable project copy, and restores the settings after the run. It enables UI Automation clicks and parent-window drags only for the test processes.
+
+```bat
+python scripts\spherify_windows.py "C:\path\to\Spherify.exe" "D:\projects\Tea With Uncertainty.spherify"
+```
+
+Add `--record` for experimental window capture. Windows records silent video, while macOS 15+ can include application audio. The performance result in `result.json` covers control and playback only. The Windows driver also writes `shutdown.json` and requires a normal close, exit code zero and restored settings. A forced termination fails the run. A successful recording also requires a published `frames/Performance.mp4`. See [current results](PROGRESS.md#current-milestone).
 
 ## MCP over stdio
 
@@ -202,8 +255,8 @@ Add this entry to a local client, replacing the executable, interpreter and gran
 | magister_open | Pass app or image. Returns session, revision, permissions, issues and transform. |
 | magister_snapshot | Pass session. Optional rev rejects expired reads. Set refresh to force a provider read. Optional outline and subtree select the view. |
 | magister_changes | Pass session and from. Checks for changes unless cached is true. Returns deltas, unchanged or resync. |
-| magister_find | Pass session and a selector with role, name, key, window or ancestor. Returns all matching IDs and evidence. |
-| magister_status | Pass session for revision age, notification count, traversal reads and reuse, timings and coverage. |
+| magister_find | Pass session and a selector with role, name, key, window or ancestor. Returns all matching IDs, evidence and the resulting revision. A name miss can trigger a fresh visual lookup. Set cached to true for pinned results only. |
+| magister_status | Pass session for revision age, notification count, traversal reads and reuse, timings, coverage, inspection counters and watchdog state. |
 | magister_act | Pass session, rev and one step. Input requires a matching fresh revision. |
 | magister_run_scenario | Pass session, rev and steps. Check the report and refresh after any uncertain result. |
 | magister_screenshot | Pass session and a new PNG name. Returns metadata for the local file. |
