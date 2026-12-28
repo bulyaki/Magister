@@ -2,9 +2,57 @@
 
 [![Inspector build and tests](https://github.com/bulyaki/Magister/actions/workflows/inspect.yml/badge.svg)](https://github.com/bulyaki/Magister/actions/workflows/inspect.yml)
 
-Magister gives an AI agent a structured view of a desktop application. Ask for a window tree, find a control by role or label, and retrieve just the changes since a known revision. It runs locally on macOS, Windows and Linux.
+Magister gives AI agents **nested JSON documents describing a desktop application’s windows and controls**. Ask for a window tree, find a button by role or label, then ask what changed after a click. It runs locally on macOS, Windows and Linux through a CLI or an MCP server.
 
-**The developer preview is read-only by default.** An operator can grant an individual window access to pointer events, keyboard input, PNG screenshots and MP4 recordings. Audio is off by default. The CLI and MCP server run the same bounded [scenarios](#run-an-automation-scenario).
+[**Download the developer preview**](https://github.com/bulyaki/Magister/releases/tag/preview-2026-12-28) · [75-second demo (MP4)](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/Magister-demo.mp4) · [Benchmarks and limitations](docs/Benchmarks.md#developer-preview)
+
+[![Magister running a scripted camera drag in Spherify, with the corresponding JSON command](docs/preview.png)](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/Magister-demo.mp4)
+
+## Try it in five minutes
+
+Download and extract your archive. The sample needs Python 3.13 and runs offline with the standard library. You can try it without a Rust compiler, an AI account or permission to read your screen.
+
+| Platform | Download | From the extracted folder |
+| --- | --- | --- |
+| macOS, Apple silicon | [tar.gz](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/magister-macos-arm64.tar.gz) | `python3.13 demo/preview.py` |
+| Windows, x64 | [zip](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/magister-windows-x64.zip) | `py -3.13 demo/preview.py` |
+| Linux, x64 | [tar.gz](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/magister-linux-x64.tar.gz) | `python3.13 demo/preview.py` |
+| Linux, ARM64 | [tar.gz](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/magister-linux-arm64.tar.gz) | `python3.13 demo/preview.py` |
+
+[Checksums](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/SHA256SUMS) · [Setup and troubleshooting](docs/Preview.md) · [Build from source](#build-from-source)
+
+Linux builds require glibc 2.39 or later. Use a standard user session on Windows. The archives have no publisher signature or notarization. System policies may require a source build.
+
+The [Dispatch sample](demo/preview.py) publishes a small window through the SDK. The MCP server finds its Export button. When Dispatch starts a simulated export, the server reports two edits. Look for the same button ID in the snapshot and the update. These excerpts omit other fields.
+
+```json
+{
+  "role": "group",
+  "name": "Monthly report",
+  "children": [
+    {"id": "n5", "role": "button", "key": "export", "name": "Export", "enabled": true},
+    {"id": "n6", "role": "text", "name": "Ready"}
+  ]
+}
+```
+
+```json
+{
+  "from": 1, "rev": 2,
+  "ops": [
+    {"op": "set", "id": "n5", "fields": {"enabled": false}},
+    {"op": "set", "id": "n6", "fields": {"name": "Exporting"}}
+  ]
+}
+```
+
+A successful run prints `PASS` and revokes the temporary read-only grant. From a source checkout, pass `--bin target/release/magister` (add `.exe` on Windows).
+
+## How Magister sees a window
+
+For ordinary apps, Magister reads the operating system’s accessibility tree. With screen access it can resolve missing labels using local OCR on selected regions and fall back to full-window recognition. Apps can also [publish a surface directly](sdk/README.md) for read-only inspection. The [inspection strategy](#automatic-inspection-and-the-parallel-watchdog) explains the trade-offs.
+
+**Read-only by default.** The operator grants input and capture separately for a specific window. A scripted test can click a control, wait for its state to change, and save a screenshot or record a walkthrough. [Recording is experimental](docs/Benchmarks.md#developer-preview), especially on macOS. Treat UI text as untrusted. Your agent may forward observations to a remote model.
 
 | Source | What Magister reads |
 | --- | --- |
@@ -16,7 +64,7 @@ Magister gives an AI agent a structured view of a desktop application. Ask for a
 
 Return values include provider evidence, coverage and explicit unknown states. A session owns its node IDs. A change can be replayed only against its exact base. Missing history requests a resync. The [reference examples](docs/reference/v0.1/examples) illustrate the wire format, including future action and scenario messages.
 
-## Quick start
+## Build from source
 
 Use Rust 1.94, a platform linker and Python 3.13. On macOS install Xcode command line tools. On Windows use the MSVC toolchain. Linux builds require a C compiler (cc or CC) for the CPU detector bridge. For native Linux inspection see the system dependencies below. The provider source is embedded at build time, so rebuild after editing the platform directory.
 
@@ -208,7 +256,8 @@ The driver grants pointer and screenshot access to the new window only. Magister
 Use the default English layout at 1440 × 952 captured pixels, with live acoustic propagation enabled by the Spherify licence. Close any existing Spherify instance first. Leave the window in the foreground. The fixture is a 252.88-second project named `Tea With Uncertainty.spherify` with copied stems, the default layout and simulation initially off. The audio and project are local and are not distributed here.
 
 ```sh
-scripts/mac python scripts/spherify_performance.py "/path/to/Tea With Uncertainty.spherify"
+export AGENT_BUILD_DIR="$(mktemp -d)"
+python scripts/spherify_performance.py "/path/to/Tea With Uncertainty.spherify"
 ```
 
 The driver uses one automatic inspection session with visual monitoring. It saves refresh times and watchdog counters in `inspection.json`, along with screenshots and JSON evidence and prints the new run directory under `AGENT_BUILD_DIR`. Its bounded Python loop coordinates short Magister scenarios. It refreshes a stale observation only when the report confirms no step ran. Process launch and grant management stay with the local operator.
@@ -219,7 +268,7 @@ On Windows use the [Windows driver](scripts/spherify_windows.py) on a 100% scale
 python scripts\spherify_windows.py "C:\path\to\Spherify.exe" "D:\projects\Tea With Uncertainty.spherify"
 ```
 
-Add `--record` for experimental window capture. Windows records silent video, while macOS 15+ can include application audio. The performance result in `result.json` covers control and playback only. The Windows driver also writes `shutdown.json` and requires a normal close, exit code zero and restored settings. A forced termination fails the run. A successful recording also requires a published `frames/Performance.mp4`. See [current results](PROGRESS.md#current-milestone).
+Add `--one-rotation` on either platform to finish after a single ten-second Small Room drag. This mode verifies camera motion and playback progress and sets `naturalStop` to false. Omit it for the full song. Add `--record` for experimental window capture. Windows records silent video, while macOS 15+ can include application audio. The performance result in `result.json` covers control and playback only. The Windows driver also writes `shutdown.json` and requires a normal close, exit code zero and restored settings. A forced termination fails the run. A successful recording also requires a published `frames/Performance.mp4`. See [current results](PROGRESS.md#current-milestone).
 
 ## MCP over stdio
 

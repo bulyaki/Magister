@@ -1,8 +1,12 @@
-# Magister 0.1 implementation progress
+# Magister implementation progress
 
-27 December 2026 • Code Pro Quo Ltd
+28 December 2026 • Code Pro Quo Ltd
 
 ## Current milestone
+
+The [developer preview](docs/Preview.md) packages the CLI, MCP server and a local, read-only example. All four archives passed the example, including Linux x64 under emulation. See the [latest timings and recording limitations](docs/Benchmarks.md#developer-preview). A successful recording on one build is evidence for that run only.
+
+## Earlier acceptance runs
 
 **The [automatic inspection and watchdog](README.md#automatic-inspection-and-the-parallel-watchdog) completed the [Spherify performance test](README.md#spherify-performance-acceptance-test) with a full recording.** On macOS ARM64, Spherify 1.8.14 opened an isolated copy of a five-stem recent project with its MCP server disabled. Magister used one inspection session from startup to natural stop, with a separate recorder. All 176 steps passed across 26 intervals and 14 venues. Changes averaged 9.54 seconds apart. Playback stopped after 252.43 seconds from the first playing observation. The 254.03-second MP4 decoded in full with 7,300 H.264 frames at 1440 × 952 and non-silent stereo AAC at 48 kHz.
 

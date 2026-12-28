@@ -1,6 +1,7 @@
 """Checks for operator-approved window capture, independent of fixture metadata."""
 import os
 import sys
+import time
 
 
 def _mac(target):
@@ -127,3 +128,34 @@ def capture(target, native, checked=None):
         raise RuntimeError('STALE_FRAME')
     target.captured_scope = before
     return image, mapping
+
+
+def mac_capture_tree(grant, target, *, pinned=True):
+    from worker import walk
+    # Use fresh AX reads for every capture path. AX may
+    # return a mixed tree while controls are being removed or reparented.
+    # Only retry incomplete reads, never trust or merge the partial data.
+    grant.check()
+    scope = _scope(target)
+    if pinned and getattr(target, 'captured_scope', scope) != scope:
+        raise RuntimeError('STALE_FRAME')
+    for attempt in range(3):
+        grant.check()
+        if attempt and _scope(target) != scope:
+            raise RuntimeError('STALE_FRAME')
+        target.pump()
+        roots, issues = target.native(False)
+        if any(n.get('sensitive') for n in walk(roots)):
+            raise RuntimeError('CAPTURE_REDACTED')
+        problems = set(issues) - {'polling'}
+        if problems and problems <= {'ax_partial', 'ax_duplicate_reference'} and len(roots) == 1:
+            if attempt == 2:
+                raise RuntimeError('INCOMPLETE_CAPTURE_TREE')
+            time.sleep(.01 * (attempt + 1))
+            continue
+        if problems:
+            raise RuntimeError('CAPTURE_DENIED')
+        grant.check()
+        if _scope(target) != scope:
+            raise RuntimeError('STALE_FRAME')
+        return roots, issues

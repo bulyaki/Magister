@@ -166,6 +166,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('exe', type=Path)
     parser.add_argument('project', type=Path)
+    parser.add_argument('--one-rotation', action='store_true', help='Finish after one 10-second drag in Small Room')
     parser.add_argument('--record', action='store_true', help='Capture silent window video')
     args = parser.parse_args()
     require(args.exe.name.lower() == 'spherify.exe' and args.exe.is_file(), 'Expected Spherify.exe')
@@ -185,14 +186,14 @@ def main():
             tour.prepare()
             time.sleep(3)
             if not args.record:
-                tour.perform()
+                tour.perform(args.one_rotation)
                 return
             os.environ['MAGISTER_WATCHDOG'] = 'off'
             recorder = Client()
             try:
                 sid = recorder.call('open', app=ALIAS)['session']
                 recorder.call('record_start', session=sid, name='Performance.mp4', fps=4)
-                tour.perform()
+                tour.perform(args.one_rotation)
                 movie = recorder.call('record_stop', session=sid)
                 (run/'movie.json').write_text(json.dumps(movie, indent=2))
                 print(movie)

@@ -341,7 +341,11 @@ class Session:
                            and info['mode'] == 'native' and not info.get('liveCapture') and self.info == info)
             last_full = self.full
             self.poll = self.full = 0  # a failed observation must never enable reuse
-            native, problems = self.target.native(partial)
+            if info.get('liveCapture') and sys.platform == 'darwin':
+                import live
+                native, problems = live.mac_capture_tree(self.grant, self.target, pinned=False)
+            else:
+                native, problems = self.target.native(partial)
             if not self.target.traversal.get('reused'):
                 last_full = t
             times['native'] = (clock()-t)*1000

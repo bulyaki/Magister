@@ -225,7 +225,7 @@ class Performance:
         require(any(n.get('box') == [self.perspective_x+1, 130, 22, 22] and n.get('checked')
                     for n in walk(self.snapshot()['root'])), 'Perspective did not maximise')
 
-    def perform(self):
+    def perform(self, one_rotation=False):
         self.start()
         last = 0
         change = time.monotonic()
@@ -265,12 +265,14 @@ class Performance:
             # At 0.5 degrees per pixel, 540 px leaves a visibly distinct end view.
             remaining = 252.88 - (time.monotonic()-self.started) - 1.2
             duration = min(duration, max(500, round(remaining*1000)))
+            if one_rotation:
+                duration = 10000
             # Orbit through the empty lower margin, clear of the upper
             # overlay area and the editable objects in the centre.
             start, finish = [240, 728], [780, 728]
             if index % 2:
                 start, finish = finish, start
-            self.steps(dict(op='drag', point=start, to=finish, durationMs=duration), shot(tag+'-after'))
+            drag = self.steps(dict(op='drag', point=start, to=finish, durationMs=duration), shot(tag+'-after'))
             after = self.frame(tag+'-after')
             diff = ImageChops.difference(before, after).crop((125, 175, 985, 750))
             motion = max(ImageStat.Stat(diff).mean)
@@ -283,6 +285,12 @@ class Performance:
             events.append(event)
             (self.run/'venues.json').write_text(json.dumps(events, indent=2))
             require(motion > .35, 'Camera did not move')
+            if one_rotation:
+                actual = drag['steps'][0]['elapsedMs']
+                require(actual >= duration - 50, 'Camera drag ended early')
+                require(active and progress > position(before), 'Playback did not advance during rotation')
+                # Finish the take now. The launch context closes the test app.
+                break
             if not active:
                 require(max(last, position(before), progress) > .95, 'Playback stopped early')
                 break
@@ -291,19 +299,27 @@ class Performance:
         else:
             raise RuntimeError('Transport never stopped')
         elapsed = time.monotonic()-self.started
-        require(248 < elapsed < 270 and len(events) >= len(VENUES), 'Unexpected end time')
+        if not one_rotation:
+            require(248 < elapsed < 270 and len(events) >= len(VENUES), 'Unexpected end time')
         stats = self.diagnostics()
         guard = stats['watchdog'] or {}
         require(guard.get('checks', 0) and guard.get('captures', 0)
                 and guard.get('state') in ('clear', 'covered'), 'Watchdog did not run')
-        (self.run/'result.json').write_text(json.dumps(dict(naturalStop=True,
-            elapsedSeconds=elapsed, intervals=len(events), venues=len({e['venue'] for e in events}))))
+        result = dict(naturalStop=not one_rotation, elapsedSeconds=elapsed,
+                      intervals=len(events), venues=len({e['venue'] for e in events}))
+        if one_rotation:
+            result.update(dragElapsedMs=actual)
+        (self.run/'result.json').write_text(json.dumps(result))
+        if one_rotation:
+            print(f'PASS: one rotation in {actual:.0f} ms', flush=True)
+            return
         print(f'PASS: natural stop after {elapsed:.2f}s, {len(events)} venue intervals', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', type=Path)
+    parser.add_argument('--one-rotation', action='store_true', help='Finish after one 10-second drag in Small Room')
     parser.add_argument('--record', action='store_true',
                         help='Record the Spherify window and application audio on macOS 15+')
     args = parser.parse_args()
@@ -318,7 +334,7 @@ def main():
             tour = Performance(run, client)
             tour.prepare()
             if not args.record:
-                tour.perform()
+                tour.perform(args.one_rotation)
                 return
             # Record independently of the automation and its visual monitor.
             os.environ['MAGISTER_WATCHDOG'] = 'off'
@@ -326,8 +342,9 @@ def main():
             try:
                 sid = recorder.call('open', app=ALIAS)['session']
                 recorder.call('record_start', session=sid, name='Performance.mp4', fps=30)
-                tour.perform()
+                tour.perform(args.one_rotation)
                 movie = recorder.call('record_stop', session=sid)
+                (run/'movie.json').write_text(json.dumps(movie, indent=2))
                 print(movie, flush=True)
             finally:
                 recorder.stop()

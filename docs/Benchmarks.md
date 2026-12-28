@@ -1,5 +1,43 @@
 # Inspector measurements
 
+## Developer preview
+
+### What the local sample sends
+
+Run `python3.13 demo/preview.py` from the extracted archive or add `--bin target/release/magister` in a source build. On Windows use `py -3.13` and the .exe suffix. A measured macOS run produced **1,421 bytes** for the full snapshot and **334 bytes** for the changes response after the button and status changed. These are compact UTF-8 JSON sizes for the structured results. The script prints them on each run. Values vary with IDs and timing. MCP framing, the duplicate text representation and model tokenization are excluded.
+
+### Real application runs
+
+Magister opened a local project in Spherify, switched to the Stage view, changed environments, rotated the camera and checked playback until it stopped. The driver used the desktop interface with Spherify's MCP server disabled. A Python script decided which actions to perform. The timings below exclude model reasoning and network latency.
+
+| Observed in one completed run per host | macOS ARM64 | Windows x64 |
+| --- | ---: | ---: |
+| Spherify window in pixels | 1440 × 952 | 1456 × 983 |
+| Fresh snapshot calls including setup | 58 | 60 |
+| Snapshot median / p95 | 68.23 / 154.87 ms | 36.61 / 218.16 ms |
+| Venue click plus confirmation median / p95 | 192.70 / 283.97 ms | 84.34 / 109.89 ms |
+| Explicit PNG exports | 57 | 59 |
+| PNG export median including file write | 230.34 ms | 279.84 ms |
+| Median exported PNG size | 458,706 bytes | 457,732 bytes |
+| Inspector native reads / captures | 140 / 13 | 176 / 11 |
+| Independent watchdog checks / visual samples | 973 / 49 | 1,154 / 47 |
+| Watchdog alerts | 24 | 0 |
+| Environments / rotations | 14 / 26 | 14 / 27 |
+| Playback to natural stop | 252.52 s | 252.34 s |
+| Normal exit after quit request | 461 ms | 579 ms |
+
+Snapshot times measure a forced MCP refresh through the local client. Click and confirmation times sum the click and wait steps for 25 matching venue transitions, excluding the deliberate 320 ms cue. The 95th percentile uses nearest rank. Explicit screenshots, inspector captures, watchdog samples and video frames are separate work. Exporting a PNG includes encoding and writing the file. It measures neither a vision model nor end-to-end agent speed.
+
+The Mac used M4A stems and requested 30 fps with application audio. The Windows run used FLAC, silent 4 fps video and a build-only workaround to compile Spherify's gesture diagnostics. The first Windows room screenshot took 6.37 s and shortened that rotation to about 2 s. The Mac watchdog counted changes in overlap, including a small overlay, with no failed checks in the completed run. These observations describe different machines and configurations. They cannot establish general success rates or platform speed rankings.
+
+### Recording limits and retest scope
+
+The Windows result predates the Mac capture changes. The Mac movie shown in the demo came from the first revision of the recording fix. Its H.264 and AAC streams decoded fully. Two user-interrupted follow-ups ended with stale window geometry. Short runs exposed additional capture failures after a rotation and during Stage setup. The packaged revision shares the bounded incomplete-tree recovery across recording, inspection and screenshots. Focused checks cover transient reads, persistent failure, sensitive data, revocation and resizing. A complete Spherify run on that final revision is still unverified. Recording remains experimental.
+
+For the [scripted scenario](../README.md#spherify-performance-acceptance-test), use `--record --one-rotation` to finish after a single ten-second drag. The private project and audio are not distributed. Use the included Dispatch example for a reproducible comparison of a snapshot and incremental update.
+
+## Earlier measurements
+
 25 December 2026. Rust 1.94 release builds. The cold measurements launch a new CLI process for each query against an already-running StudioDemo. The same Export label must be present in all 30 results. Times include worker startup, provider initialization, acquisition, JSON encoding, pipe delivery and shutdown. There is a single settled response. Wall time is an upper bound on time to first useful JSON. Percentiles use nearest rank. These results describe the measured workloads.
 
 ## Spherify window automation

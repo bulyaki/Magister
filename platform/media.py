@@ -45,16 +45,19 @@ def _publish(grant, stage, dest):
 
 def _frame(grant, target):
     from worker import mask_surface, walk
-    grant.check()
-    if hasattr(target, 'pump'):
-        target.pump()
-    native, problems = target.native(False)
-    if any(node.get('sensitive') for node in walk(native)):
-        raise RuntimeError('CAPTURE_REDACTED')
-    if set(problems) - {'polling'}:
-        raise RuntimeError('CAPTURE_DENIED')
-    grant.check()
-    live.check(target)
+    if sys.platform == 'darwin':
+        native, _ = live.mac_capture_tree(grant, target)
+    else:
+        grant.check()
+        if hasattr(target, 'pump'):
+            target.pump()
+        native, problems = target.native(False)
+        if any(node.get('sensitive') for node in walk(native)):
+            raise RuntimeError('CAPTURE_REDACTED')
+        if set(problems) - {'polling'}:
+            raise RuntimeError('CAPTURE_DENIED')
+        grant.check()
+        live.check(target)
     image, _ = live.capture(target, native)
     grant.check()
     if grant.masks:
@@ -281,28 +284,15 @@ def _encode(control, grant, target, dest, stage, fps, encoder):
                 pass
 
 
-def _check_mac_recording(grant, target):
-    from worker import walk
-    # A disappearing child can invalidate an AX traversal mid-read. Take
-    # one fresh sample immediately, only for that incomplete tree. Never
-    # retry denied access, a changed window or a visible sensitive field.
-    for attempt in range(2):
-        grant.check()
-        live.check(target)
-        target.pump()
-        roots, issues = target.native(False)
-        if any(n.get('sensitive') for n in walk(roots)):
-            raise RuntimeError('CAPTURE_REDACTED')
-        problems = set(issues) - {'polling'}
-        if problems == {'ax_partial'} and len(roots) == 1:
-            if attempt:
-                raise RuntimeError('INCOMPLETE_CAPTURE_TREE')
-            continue
-        if problems:
-            raise RuntimeError('CAPTURE_DENIED')
-        if len(roots) != 1:
-            raise RuntimeError('AMBIGUOUS_WINDOW')
-        return
+def _check_mac_recording(grant, target, expected_size=None):
+    roots, _ = live.mac_capture_tree(grant, target)
+    scope, _, size = live.geometry(target, roots)
+    if expected_size is not None and (scope != target.captured_scope or size != expected_size):
+        raise RuntimeError('STALE_FRAME')
+    target.captured_scope = scope
+    live.check(target)
+    grant.check()
+    return size
 
 
 def _record_mac(control, grant, target, dest, stage, fps):
@@ -311,7 +301,9 @@ def _record_mac(control, grant, target, dest, stage, fps):
     from macos import ax
     if grant.masks or not grant.app_audio or sys.platform != 'darwin':
         raise RuntimeError('RECORD_DENIED')
-    width, height = _frame(grant, target).size
+    # ScreenCaptureKit independently validates PID, window and pixel size.
+    # No auxiliary still capture is needed to start or publish a movie.
+    width, height = _check_mac_recording(grant, target)
     ax.magister_record_begin.argtypes = [ct.c_uint32, ct.c_char_p, ct.c_int, ct.c_int, ct.c_int]
     ax.magister_record_begin.restype = ct.c_bool
     ax.magister_record_end.restype = ct.c_double
@@ -323,14 +315,14 @@ def _record_mac(control, grant, target, dest, stage, fps):
         grant.check()
         print(json.dumps(dict(meta, recording=True)), flush=True)
         while not control.done.wait(.05):
-            _check_mac_recording(grant, target)
+            _check_mac_recording(grant, target, (width, height))
         if control.stop is None:
             raise RuntimeError('RECORDING_ABORTED')
     finally:
         seconds = ax.magister_record_end()
     if not math.isfinite(seconds) or seconds <= 0:
         raise RuntimeError('NATIVE_RECORDING_FAILED')
-    _frame(grant, target)
+    _check_mac_recording(grant, target, (width, height))
     size = _publish(grant, stage, dest)
     return dict(meta, recording=False, durationMs=round(seconds*1000), bytes=size)
 

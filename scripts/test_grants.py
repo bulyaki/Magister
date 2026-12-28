@@ -6,10 +6,64 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'platform'))
 import grants
+import media
+
+
+class RecordingChecks(unittest.TestCase):
+    def setUp(self):
+        self.grant, self.target = Mock(), Mock()
+        self.target.transform = {'windows': [{'scale': 1, 'origin': [30, 10]}]}
+        self.target.captured_scope = (30, 10, 200, 100)
+        self.scope = patch.object(media.live, '_scope', return_value=self.target.captured_scope)
+        self.scope.start()
+        self.addCleanup(self.scope.stop)
+        self.window = [{'box': [0, 0, 200, 100], 'children': []}]
+
+    def check(self):
+        return media._check_mac_recording(self.grant, self.target, (200, 100))
+
+    def test_reparent_during_stop(self):
+        self.target.native.side_effect = [(self.window, ['ax_partial']),
+                                          (self.window, ['ax_duplicate_reference']),
+                                          (self.window, ['polling'])]
+        self.assertEqual(self.check(), (200, 100))
+        self.target.capture.assert_not_called()
+
+    def test_incomplete_or_untrusted_never_publishes(self):
+        self.target.native.return_value = self.window, ['ax_partial']
+        with self.assertRaisesRegex(RuntimeError, 'INCOMPLETE_CAPTURE_TREE'):
+            self.check()
+        self.target.native.reset_mock()
+        self.target.native.return_value = self.window, ['ax_permission_missing', 'ax_partial']
+        with self.assertRaisesRegex(RuntimeError, 'CAPTURE_DENIED'):
+            self.check()
+        self.target.native.assert_called_once()
+        self.window[0]['children'].append({'sensitive': True})
+        with self.assertRaisesRegex(RuntimeError, 'CAPTURE_REDACTED'):
+            self.check()
+
+    def test_revocation_or_resize_during_retry(self):
+        self.target.native.return_value = self.window, ['ax_partial']
+        self.grant.check.side_effect = [None, None, RuntimeError('GRANT_REVOKED')]
+        with self.assertRaisesRegex(RuntimeError, 'GRANT_REVOKED'):
+            self.check()
+        self.grant.check.side_effect = None
+        self.target.native.return_value = self.window, []
+        self.window[0]['box'][2] += 1
+        with self.assertRaisesRegex(RuntimeError, 'STALE_FRAME'):
+            self.check()
+
+    def test_screenshot_only_captures_after_complete_read(self):
+        self.target.native.side_effect = [(self.window, ['ax_partial']), (self.window, [])]
+        self.grant.masks = []
+        with patch.object(sys, 'platform', 'darwin'), patch.object(media.live, 'capture') as capture:
+            capture.return_value = ('frame', {})
+            self.assertEqual(media._frame(self.grant, self.target), 'frame')
+            capture.assert_called_once_with(self.target, self.window)
 
 
 class Permissions(unittest.TestCase):
