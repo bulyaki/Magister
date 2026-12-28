@@ -30,9 +30,22 @@ Snapshot times measure a forced MCP refresh through the local client. Click and 
 
 The Mac used M4A stems and requested 30 fps with application audio. The Windows run used FLAC, silent 4 fps video and a build-only workaround to compile Spherify's gesture diagnostics. The first Windows room screenshot took 6.37 s and shortened that rotation to about 2 s. The Mac watchdog counted changes in overlap, including a small overlay, with no failed checks in the completed run. These observations describe different machines and configurations. They cannot establish general success rates or platform speed rankings.
 
-### Recording limits and retest scope
+### macOS recording on the published build
 
-The Windows result predates the Mac capture changes. The Mac movie shown in the demo came from the first revision of the recording fix. Its H.264 and AAC streams decoded fully. Two user-interrupted follow-ups ended with stale window geometry. Short runs exposed additional capture failures after a rotation and during Stage setup. The packaged revision shares the bounded incomplete-tree recovery across recording, inspection and screenshots. Focused checks cover transient reads, persistent failure, sensitive data, revocation and resizing. A complete Spherify run on that final revision is still unverified. Recording remains experimental.
+On 28 December 2026, the Apple silicon executable from the [published archive](https://github.com/bulyaki/Magister/releases/tag/preview-2026-12-28) passed one scripted Spherify test with `--record --one-rotation`. The archive matched its published SHA-256 checksum. Spherify’s own MCP server was disabled.
+
+| Check | Result |
+| --- | --- |
+| Camera and playback | One 10.15 s drag in Small Room. The view changed and playback advanced. |
+| Saved MP4 | 16.38 s of 1440 × 952 H.264 video, 472 frames, with stereo AAC app audio. Both streams decoded to the end. |
+| Window monitoring | 78 checks, one 66 × 20 pixel overlap, no failed checks or visual warnings |
+| Shutdown | Spherify exited with code 0 in 1.52 s. No grant or new crash report remained. |
+
+Recording started before the Stage view opened, so the movie includes setup as well as the rotation. The test deliberately ended after one rotation. Recording remains experimental. This run does not establish repeatability or full-song reliability on the published build.
+
+### Earlier recording results
+
+The full-song measurements above and the [demo video](https://github.com/bulyaki/Magister/releases/download/preview-2026-12-28/Magister-demo.mp4) predate the final Mac capture changes. Two user-interrupted follow-ups ended with stale window geometry. Earlier short runs exposed capture failures after a rotation and during Stage setup. The packaged revision shares bounded retries for incomplete accessibility reads across recording, inspection and screenshots. Focused checks cover transient reads, persistent failure, sensitive data, revocation and resizing.
 
 For the [scripted scenario](../README.md#spherify-performance-acceptance-test), use `--record --one-rotation` to finish after a single ten-second drag. The private project and audio are not distributed. Use the included Dispatch example for a reproducible comparison of a snapshot and incremental update.
 

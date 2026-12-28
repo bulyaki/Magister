@@ -52,7 +52,7 @@ A successful run prints `PASS` and revokes the temporary read-only grant. From a
 
 For ordinary apps, Magister reads the operating system’s accessibility tree. With screen access it can resolve missing labels using local OCR on selected regions and fall back to full-window recognition. Apps can also [publish a surface directly](sdk/README.md) for read-only inspection. The [inspection strategy](#automatic-inspection-and-the-parallel-watchdog) explains the trade-offs.
 
-**Read-only by default.** The operator grants input and capture separately for a specific window. A scripted test can click a control, wait for its state to change, and save a screenshot or record a walkthrough. [Recording is experimental](docs/Benchmarks.md#developer-preview), especially on macOS. Treat UI text as untrusted. Your agent may forward observations to a remote model.
+**Read-only by default.** The operator grants input and capture separately for a specific window. A scripted test can click a control, wait for its state to change, and save a screenshot or record a walkthrough. Recording is experimental. The [published Mac build passed a short recording test](#spherify-performance-acceptance-test) with stereo app audio. Treat UI text as untrusted. Your agent may forward observations to a remote model.
 
 | Source | What Magister reads |
 | --- | --- |
@@ -248,6 +248,8 @@ To explicitly suppress visual recognition, set `MAGISTER_NATIVE_CONTROLS=1` befo
 On macOS 15 or later, add `--record-app-audio` to a new `--record` grant to use ScreenCaptureKit for the granted window and audio from its owning application. Other windows of that application can contribute sound. This path excludes microphone input, child windows and cursor overlays. It requires an unmasked window. The frame rate is a target and the file uses native timestamps. Withdrawing the grant discards the unpublished take. Existing grants stay silent.
 
 ### Spherify performance acceptance test
+
+**macOS recording passed on Apple silicon.** In one run with `--record --one-rotation`, the [downloadable preview](https://github.com/bulyaki/Magister/releases/tag/preview-2026-12-28) opened a recent project in Spherify, started playback and rotated the 3D view for 10.15 seconds. The test verified camera motion and playback progress with Spherify’s own MCP server disabled. All 472 video frames and the stereo app audio decoded successfully. Spherify exited normally. [Test details and limits](docs/Benchmarks.md#macos-recording-on-the-published-build)
 
 The [Mac test driver](scripts/spherify_performance.py) launches the installed Spherify in an isolated home, copies a local project into it and seeds that copy as the recent project. It copies the local plug-in registry so that previously quarantined plug-ins stay excluded. The test profile also excludes the system Massive VST3 because its scanner crashed on shutdown with Massive 1.7.0. The original registry is never written.
 
