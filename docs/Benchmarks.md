@@ -1,5 +1,42 @@
 # Inspector measurements
 
+## 60 fps recording and application audio
+
+On 1 January 2027, the ARM64 release build at `cda5878` ran a complete [five-venue tutorial](../README.md#record-a-captioned-spherify-tutorial) on macOS 26.7 with a 144 Hz display. Spherify 1.8.19 ran from the installed application with its own MCP server disabled. Only Magister’s MCP server drove the application. The test used a disposable copy of an existing five-stem project and kept the window in the foreground. Video, audio and screenshots remain local.
+
+| Full tutorial measurement | Result |
+| --- | --- |
+| Script and shutdown | All 22 cues and 94 steps passed, 26 PNGs saved, exit code 0, Spherify MCP off |
+| Timing | 220.001 s screenplay, maximum cue start delay 1 ms, 225.74 s including startup and exit |
+| View manipulation | Two opposite camera drags of 7.152 s each, with visible motion and advancing playback |
+| ScreenCaptureKit | 30,238 complete window samples, 13,208 selected, zero held output frames, largest source gap 25.43 ms |
+| Video | 1440 × 952 H.264, 220.133 s, 13,208 frames, 202,061,308 bytes including audio |
+| Decoded presentation | 60 frames in each of 220 complete seconds, zero cadence errors, maximum interval 16.667 ms |
+| Audio | 48 kHz stereo AAC, 10,561,920 decoded samples per channel, channel RMS −48.60 and −48.64 dBFS |
+| Audio relative to video | First decoded sample at +31.875 ms, last at −61.458 ms from the end, no packet discontinuities |
+| Signal | All 182 complete seconds checked between seconds 17 and 199 contained sound. The first and last audible one-second windows began at 15 s and 201 s. |
+| Captions | All 22 timed captions matched after muxing a selectable subtitle track and reading it back |
+| Independent visual watchdog | 856 checks, 44 captures, 20 alerts, zero sampling failures |
+
+The recorder rate measures the presentation timeline. It does not establish 60 distinct renders per second in the application. Spherify can show a still view or update only a small area. Of 13,207 consecutive thumbnail pairs, 1,866 were identical and 1,134 crossed the verifier’s motion threshold. Both orbit intervals showed movement. The audio measurements compare track boundaries and continuity, not sound arrival at a speaker.
+
+### Moving counter and controls
+
+A separate window draws its display tick as a binary counter. The verifier reads the pixels back from every encoded frame. An initial request to throttle capture to 60 Hz yielded only 54.96 fresh counter values per second. The high-rate Mac path now accepts the compositor’s available samples and selects frames on the writer’s 60 Hz clock.
+
+| Final build with a 1440 × 952 moving counter | Silent grant | App audio grant |
+| --- | ---: | ---: |
+| Duration | 60.133 s | 30.100 s |
+| Complete source samples | 8,640 | 4,328 |
+| Decoded frames / different counter values | 3,608 / 3,608 | 1,806 / 1,806 |
+| Lowest fresh count in a complete second | 60 | 60 |
+| Repeats / cadence errors | 0 / 0 | 0 / 0 |
+| Audio | No track | 997 Hz in both channels in all 29 full decoded audio seconds |
+
+An earlier intermediate build recorded five repeated counter values in 1,811 frames even though each encoded frame used a separate source sample. The final measurements describe these specific runs. They do not guarantee a new image for every tick on a slower or busy display.
+
+The earlier Windows x64 window and process-loopback recording was also decoded again. It contained 463 frames at 30 fps over 15.433 s with 424 fresh captures and stereo 48 kHz AAC. That recording predates this Mac run. Live 60 fps capture on Windows and Linux remains unverified.
+
 ## Developer preview
 
 ### What the local sample sends

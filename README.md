@@ -235,11 +235,15 @@ A scenario file contains `steps` and optional `name` and `app`. An app in the fi
 | `type`, `key` | Supply `text` of 1–256 printable characters or a single `key` such as `escape`, `tab`, `enter`, `space`, `backspace`, `delete`, the four arrow names, `home`, `end`, `pageup` or `pagedown`. |
 | `wait`, `assert` | Supply `target`, optional `expect` such as `{"enabled":true}` or `{"exists":false}` and optional `timeoutMs`. Wait defaults to 2500 ms and assert checks once by default. |
 | `cue` | Optional `label` and `holdMs` up to 60000. A cue pauses the scenario. It does not generate narration. |
-| `screenshot`, `recordStart`, `recordStop` | Supply a new `name` for PNG or MP4. Start accepts `fps` from 1 to 30, default 10. Stop takes no arguments. Pair starts and stops in CLI files. |
+| `screenshot`, `recordStart`, `recordStop` | Supply a new `name` for PNG or MP4. Start accepts `fps` from 1 to 60, default 10. Stop takes no arguments. Pair starts and stops in CLI files. |
 
-Targets use exact selector fields such as `{"name":"Export","role":"button"}`. Confirm visible effects with a subsequent wait or assertion. A successful dispatch only confirms that Magister sent an event. For input, macOS uses PID-directed AppKit/Quartz events, Windows uses window messages and Linux uses X11 SendEvent. Some toolkits ignore directed events. Wayland input is unsupported. The pointer in a silent recording follows Magister’s events independently of the physical mouse.
+Targets use exact selector fields such as `{"name":"Export","role":"button"}`. Confirm visible effects with a subsequent wait or assertion. A successful dispatch only confirms that Magister sent an event. For input, macOS uses PID-directed AppKit/Quartz events, Windows uses window messages and Linux uses X11 SendEvent. Some toolkits ignore directed events. Wayland input is unsupported. In the portable silent recorder, the pointer follows Magister’s events independently of the physical mouse.
 
-Silent recording needs FFmpeg with libx264. The encoder holds previous frames when capture is slower than the configured frame rate. Check `samples` for fresh window captures and `frames` for encoded frames. See the [measured Spherify tour](docs/Benchmarks.md#spherify-window-automation). To exercise real events on a Mac test desktop with Accessibility, Screen Recording and event posting allowed, run `python scripts/verify_input_mac.py`. This launches and closes its own test window.
+The portable silent recorder needs FFmpeg with libx264. The encoder holds previous frames when capture is slower than the configured frame rate. Check `samples` for fresh window captures and `frames` for encoded frames. See the [measured Spherify tour](docs/Benchmarks.md#spherify-window-automation). To exercise real events on a Mac test desktop with Accessibility, Screen Recording and event posting allowed, run `python scripts/verify_input_mac.py`. This launches and closes its own test window.
+
+On macOS 15 or later, use an unmasked window grant with `--record` and request `"fps": 60` for native ScreenCaptureKit and H.264 recording. To include 48 kHz stereo AAC, add `--record-app-audio` when issuing the grant. Other windows of the same application can contribute sound. The native path excludes the microphone, child windows and cursor overlays. It runs for application audio at any rate and for unmasked silent captures above 30 fps. Existing silent grants stay silent. Revoking the grant discards the unpublished take.
+
+The Mac writer shares the host clock with audio. It holds the previous picture when the source idles. The stop report distinguishes delivered images (`sourceFrames`), images used (`samples`), reused pictures (`heldFrames`) and total output (`frames`). Distinct input images may still show identical content. Frame rate depends on the source, hardware and capture backend. See [recording measurements](docs/Benchmarks.md#60-fps-recording-and-application-audio).
 
 On Windows build 20348 or newer, the capture DLL built from this checkout supports 30 fps window recording with optional application audio. Set `MAGISTER_WINDOWS_CAPTURE_DLL` to the absolute DLL path and install FFmpeg with libx264 and AAC. Add `--record-app-audio` to a new unmasked `--record` grant and request `"fps": 30` in `recordStart`. WASAPI captures the granted process and its child processes, including sound from other windows in that process tree. Magister never switches to the desktop mix or microphone. If audio capture fails, the take is discarded. Recording stays silent without the extra grant.
 
@@ -247,7 +251,29 @@ On Windows build 20348 or newer, the capture DLL built from this checkout suppor
 
 To explicitly suppress visual recognition, set `MAGISTER_NATIVE_CONTROLS=1` before starting a new session with a window grant. Magister keeps checking the window and any masks, but uses only accessibility data for the control tree. Explicit screenshots remain available. On macOS the `checked` property reports the state of supported native toggles, including JUCE buttons reporting On or Off.
 
-On macOS 15 or later, add `--record-app-audio` to a new `--record` grant to use ScreenCaptureKit for the granted window and audio from its owning application. Other windows of that application can contribute sound. This path excludes microphone input, child windows and cursor overlays. It requires an unmasked window. The frame rate is a target and the file uses native timestamps. Withdrawing the grant discards the unpublished take. Existing grants stay silent.
+### Record a captioned Spherify tutorial
+
+The [tutorial screenplay](scripts/spherify_tutorial.py) compares a mix in five virtual venues. It runs against an installed, unmodified Spherify with its MCP server disabled. Magister opens a disposable copy of your local project, checks live propagation, changes the Stage layout, orbits the camera, then confirms playback has paused and returns Home. Use a licensed Mac installation with the 1440 × 952 workspace, a complete local project bundle, and the build and permissions described below. Close any existing Spherify instance and leave the window in front during the run. Playback is audible.
+
+```sh
+export AGENT_BUILD_DIR="/path/to/private/work-directory"
+mkdir -p "$AGENT_BUILD_DIR"
+unset MAGISTER_FIXTURE
+python scripts/spherify_tutorial.py "/path/to/Tea With Uncertainty.spherify"
+```
+
+Add `--quick` for a rehearsal. Set `run` to the private directory printed at startup. Load `frames/Tutorial.srt` alongside `frames/Tutorial.mp4` for timed instructions. Check `result.json`, `shutdown.json`, `movie.json` and the cue log. To verify the full take independently, use FFmpeg, FFprobe and NumPy.
+
+```sh
+python scripts/verify_recording.py "$run/frames/Tutorial.mp4" --min-seconds 219
+# Optional single MP4 with selectable captions and unchanged audio and video
+ffmpeg -n -i "$run/frames/Tutorial.mp4" -i "$run/frames/Tutorial.srt" \
+  -map 0:v:0 -map 0:a:0 -map 1:s:0 -c copy -c:s mov_text \
+  -metadata:s:s:0 language=eng -disposition:s:0 default -movflags +faststart \
+  "$run/frames/Tutorial-captioned.mp4"
+# Separate background window with a visible counter and optional quiet diagnostic tone
+python scripts/verify_cadence_mac.py --seconds 30 --audio
+```
 
 ### Spherify performance acceptance test
 
@@ -272,7 +298,7 @@ On Windows use the [Windows driver](scripts/spherify_windows.py) on a 100% scale
 python scripts\spherify_windows.py "C:\path\to\Spherify.exe" "D:\projects\Tea With Uncertainty.spherify"
 ```
 
-Add `--one-rotation` on either platform to finish after a single ten-second Small Room drag. This mode verifies camera motion and playback progress and sets `naturalStop` to false. Omit it for the full song. Add `--record` for experimental window capture. The Windows driver requests 30 fps. Use `--record --record-app-audio --one-rotation` on Windows to include app audio in the short test. The macOS driver requests app audio with `--record` on macOS 15 or later. The performance result in `result.json` covers control and playback only. The Windows driver also writes `shutdown.json` and requires a normal close, exit code zero and restored settings. A forced termination fails the run. A successful recording also requires a published `frames/Performance.mp4`. See [current results](PROGRESS.md#current-milestone).
+Add `--one-rotation` on either platform to finish after a single ten-second Small Room drag. This mode verifies camera motion and playback progress and sets `naturalStop` to false. Omit it for the full song. Add `--record` for experimental window capture. The Windows driver requests 30 fps. Use `--record --record-app-audio --one-rotation` on Windows to include app audio in the short test. The source macOS driver requests 60 fps with app audio when given `--record` on macOS 15 or later. The performance result in `result.json` covers control and playback only. The Windows driver also writes `shutdown.json` and requires a normal close, exit code zero and restored settings. A forced termination fails the run. A successful recording also requires a published `frames/Performance.mp4`. See [current results](PROGRESS.md#current-milestone).
 
 ## MCP over stdio
 

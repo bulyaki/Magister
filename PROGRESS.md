@@ -1,8 +1,20 @@
 # Magister implementation progress
 
-28 December 2026 • Code Pro Quo Ltd
+1 January 2027 • Code Pro Quo Ltd
 
 ## Current milestone
+
+**60 fps recording and a captioned Spherify lesson.** The macOS 15+ recorder uses a single-window ScreenCaptureKit stream with a constant-rate H.264 timeline and separately granted 48 kHz stereo AAC. It reports held frames and capture counts. The Windows implementation adds a process-tree loopback option to window capture. Linux recording remains silent.
+
+The [full tutorial](README.md#record-a-captioned-spherify-tutorial) passed all 22 cues and 94 steps on Spherify 1.8.19 after a shorter rehearsal. Magister drove the unmodified desktop application using an isolated copy of a five-stem project. The 220.133 s movie had 13,208 decoded frames at 1440 × 952, 60 in every complete second, no held output frames and no audio packet gaps. Both seven-second orbits showed motion and all 22 captions survived a subtitle round trip. See the [measurements and limits](docs/Benchmarks.md#60-fps-recording-and-application-audio).
+
+Spherify exited normally with its MCP server disabled. At the host’s 192 kHz rate, Symphony Concert Hall reported offline rendering only. The revised lesson checks live propagation in five supported environments. During a pause, a busy accessibility server could interrupt capture. Magister now retries a timed-out window-list query within the existing three-attempt limit and requires a complete, trusted result. Denials still discard the take.
+
+A separate moving counter verified 60 fresh images in every complete second of a 60.13 s silent take and a 30.10 s application-audio take. The silent MP4 contained no audio stream. The other contained the 997 Hz test signal in both channels. All 16 local grant and capture checks passed, as did formatting, Clippy and Clang static analysis of the Mac bridge and counter fixture.
+
+**Remaining work.** Qualify 60 fps with real Windows and Linux workloads, add application audio on Linux, and measure high-rate masked capture separately. The downloadable December preview predates these changes.
+
+## December developer preview
 
 The [developer preview](docs/Preview.md) packages the CLI, MCP server and a local, read-only example. All four archives passed the example, including Linux x64 under emulation. See the [latest timings and recording limitations](docs/Benchmarks.md#developer-preview). A successful recording on one build is evidence for that run only.
 
