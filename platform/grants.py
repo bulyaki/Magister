@@ -166,7 +166,7 @@ def _validate(data):
     audio = data.get('appAudio', False)
     _require(type(audio) is bool)
     if audio:
-        _require(sys.platform == 'darwin' and data['record'] and not masks)
+        _require(sys.platform in ('darwin', 'win32') and data['record'] and not masks)
     output = data['output']
     _require(not data['record'] or output is not None)
     if output is not None:

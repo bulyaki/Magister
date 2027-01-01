@@ -12,7 +12,7 @@ import tempfile
 import time
 from xml.etree import ElementTree as ET
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from spherify_performance import ALIAS, SONG, TRANSPORT, Client, Performance, cli, require, walk
 
@@ -51,7 +51,7 @@ def replace(path, expected, data):
 
 
 @contextmanager
-def launch(exe, project, run, record):
+def launch(exe, project, run, record, app_audio):
     # Windows JUCE resolves the profile via the shell, ignoring APPDATA overrides.
     running = subprocess.check_output(['tasklist', '/FI', 'IMAGENAME eq Spherify.exe', '/FO', 'CSV'])
     require(b'"spherify.exe"' not in running.lower(), 'Close the existing Spherify first')
@@ -91,7 +91,8 @@ def launch(exe, project, run, record):
         print('Test PID', proc.pid, 'window', window, flush=True)
         cli('grant', '--app', ALIAS, '--pid', str(proc.pid), '--window', str(window),
             '--pointer', '--output', str(run/'frames'), '--ttl', '750',
-            *(['--record'] if record else []))
+            *(['--record'] if record else []),
+            *(['--record-app-audio'] if app_audio else []))
         try:
             yield
         finally:
@@ -162,24 +163,56 @@ class WindowsPerformance(Performance):
         return super().steps(*commands)
 
 
+def verify_rotation(run, movie, app_audio):
+    """Check the saved short take. Endpoint screenshots can miss a frozen orbit."""
+    require(movie.get('ok'), movie)
+    meta = movie['steps'][0]['result']
+    require(meta['fps'] == 30 and meta.get('appAudio', False) == app_audio, meta)
+    cmd = [os.environ.get('MAGISTER_FFMPEG', 'ffmpeg'), '-nostdin', '-v', 'error',
+           '-xerror', '-i', str(run/'frames'/'Performance.mp4')]
+    # Sample the perspective viewport, excluding the transport and meters.
+    pixels = subprocess.check_output(cmd + ['-map', '0:v:0', '-vf',
+        'crop=790:530:145:180,scale=160:106,format=gray', '-fps_mode', 'passthrough',
+        '-f', 'rawvideo', 'pipe:1'], timeout=20)
+    stride = 160*106
+    require(len(pixels) == meta['frames']*stride and meta['frames'] >= 300, 'Incomplete video')
+    # Compare successive seconds across the final ten seconds of the take.
+    frames = [Image.frombytes('L', (160, 106), pixels[i:i+stride])
+              for i in range(len(pixels)-300*stride, len(pixels), 30*stride)]
+    changes = [ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
+               for a, b in zip(frames, frames[1:])]
+    require(min(changes) > .35, f'Camera stalled during recording: {changes}')
+    if app_audio:
+        from array import array
+        pcm = array('h', subprocess.check_output(cmd + [
+            '-map', '0:a:0', '-f', 's16le', 'pipe:1'], timeout=20))
+        require(meta['audioSamples'] > 0 and abs(len(pcm)/96000 - meta['frames']/30) < .05
+                and any(pcm[::2]) and any(pcm[1::2]), 'Missing, silent or truncated app audio')
+    print('PASS: decoded 30 fps recording with sustained camera motion' +
+          (' and stereo app audio' if app_audio else ''), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('exe', type=Path)
     parser.add_argument('project', type=Path)
     parser.add_argument('--one-rotation', action='store_true', help='Finish after one 10-second drag in Small Room')
-    parser.add_argument('--record', action='store_true', help='Capture silent window video')
+    parser.add_argument('--record', action='store_true', help='Capture window video at 30 fps')
+    parser.add_argument('--record-app-audio', action='store_true', help='Include Spherify audio with --record')
     args = parser.parse_args()
+    if args.record_app_audio and not args.record:
+        parser.error('--record-app-audio requires --record')
     require(args.exe.name.lower() == 'spherify.exe' and args.exe.is_file(), 'Expected Spherify.exe')
     require(args.project.name == SONG+'.spherify' and args.project.is_dir(), 'Expected the song bundle')
     require(Path(os.environ['MAGISTER_WINDOWS_CAPTURE_DLL']).is_file(), 'Missing capture bridge')
     user.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     ct.windll.kernel32.SetThreadExecutionState(0x80000003)
     os.environ.update(MAGISTER_WINDOWS_UIA_CLICK='1', MAGISTER_WINDOWS_PARENT_DRAG='1',
-                      MAGISTER_WATCHDOG='visual')
+                      MAGISTER_WINDOWS_ORBIT='1', MAGISTER_WATCHDOG='visual')
     os.environ.pop('MAGISTER_NATIVE_CONTROLS', None)
     run = Path(tempfile.mkdtemp(prefix='orbit-', dir=os.environ['AGENT_BUILD_DIR'])).resolve()
     print(run, flush=True)
-    with launch(args.exe.resolve(), args.project, run, args.record):
+    with launch(args.exe.resolve(), args.project, run, args.record, args.record_app_audio):
         client = Client()
         try:
             tour = WindowsPerformance(run, client)
@@ -192,11 +225,13 @@ def main():
             recorder = Client()
             try:
                 sid = recorder.call('open', app=ALIAS)['session']
-                recorder.call('record_start', session=sid, name='Performance.mp4', fps=4)
+                recorder.call('record_start', session=sid, name='Performance.mp4', fps=30)
                 tour.perform(args.one_rotation)
                 movie = recorder.call('record_stop', session=sid)
                 (run/'movie.json').write_text(json.dumps(movie, indent=2))
                 print(movie)
+                if args.one_rotation:
+                    verify_rotation(run, movie, args.record_app_audio)
             finally:
                 recorder.stop()
         finally:

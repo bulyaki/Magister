@@ -173,7 +173,7 @@ class Permissions(unittest.TestCase):
                         dict(args, record=True, appAudio=1)):
             with self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
                 grants.manage(request)
-        if sys.platform != 'darwin':
+        if sys.platform not in ('darwin', 'win32'):
             with self.assertRaisesRegex(RuntimeError, '^INVALID_GRANT$'):
                 grants.manage(dict(args, record=True))
             return

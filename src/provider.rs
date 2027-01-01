@@ -81,6 +81,10 @@ impl Worker {
             ("inspection", include_str!("../platform/inspection.py")),
             ("watchdog", include_str!("../platform/watchdog.py")),
             ("media", include_str!("../platform/media.py")),
+            (
+                "windows_record",
+                include_str!("../platform/windows_record.py"),
+            ),
             ("interaction", include_str!("../platform/interaction.py")),
             (
                 "input_windows",

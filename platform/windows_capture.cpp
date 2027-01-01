@@ -1,5 +1,5 @@
 // Optional window-only capture for GPU-backed controls hidden from PrintWindow.
-// No monitor fallback. A fresh session only lives for one approved observation.
+// One session per approved still or recording. No monitor fallback.
 #include <windows.h>
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -10,48 +10,86 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include "windows_audio.h"
 
 using namespace winrt;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 
-extern "C" __declspec(dllexport) int magister_capture_window(
-    HWND hwnd, DWORD pid, int width, int height, unsigned char* pixels) noexcept {
-    try {
-        DWORD owner = 0;
-        RECT rect{}, visible{};
-        if (!pixels || !hwnd || !GetWindowThreadProcessId(hwnd, &owner) || owner != pid ||
-            !GetWindowRect(hwnd, &rect) || rect.right-rect.left != width ||
-            rect.bottom-rect.top != height || width < 1 || height < 1 ||
-            static_cast<int64_t>(width)*height > 20000000) return 1;
-        if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible))) return 2;
+struct WindowStream {
+    HWND hwnd;
+    DWORD pid;
+    int width, height;
+    RECT rect{}, visible{};
+    winrt::Windows::Graphics::SizeInt32 size{};
+    GraphicsCaptureItem item{nullptr};
+    com_ptr<ID3D11Device> device;
+    com_ptr<ID3D11DeviceContext> context;
+    com_ptr<ID3D11Texture2D> stage;
+    Direct3D11CaptureFramePool pool{nullptr};
+    GraphicsCaptureSession session{nullptr};
+    AppAudio audio;
+
+    bool valid() const {
+        DWORD owner = 0, affinity = 0;
+        RECT current{};
+        return hwnd && GetWindowThreadProcessId(hwnd, &owner) && owner == pid &&
+            GetWindowRect(hwnd, &current) && EqualRect(&current, &rect) &&
+            IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+            GetWindowDisplayAffinity(hwnd, &affinity) && !affinity;
+    }
+
+    WindowStream(HWND window, DWORD process, int w, int h)
+        : hwnd(window), pid(process), width(w), height(h) {
+        if (width < 1 || height < 1 || static_cast<int64_t>(width)*height > 20000000 ||
+            !GetWindowRect(hwnd, &rect) || !valid() || rect.right-rect.left != width ||
+            rect.bottom-rect.top != height) throw hresult_invalid_argument();
+        check_hresult(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof visible));
         auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-        GraphicsCaptureItem item{nullptr};
         check_hresult(factory->CreateForWindow(hwnd, guid_of<GraphicsCaptureItem>(), put_abi(item)));
-        const auto size = item.Size();
+        size = item.Size();
         if (size.Width == width && size.Height == height) visible = rect;
         if (size.Width != visible.right-visible.left || size.Height != visible.bottom-visible.top ||
             visible.left < rect.left || visible.top < rect.top ||
-            visible.right > rect.right || visible.bottom > rect.bottom) return 3;
-        com_ptr<ID3D11Device> device;
-        com_ptr<ID3D11DeviceContext> context;
+            visible.right > rect.right || visible.bottom > rect.bottom) throw hresult_invalid_argument();
         check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,device.put(),nullptr,context.put()));
         auto dxgi = device.as<IDXGIDevice>();
         com_ptr<IInspectable> inspectable;
         check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(),inspectable.put()));
-        auto pool = Direct3D11CaptureFramePool::CreateFreeThreaded(inspectable.as<IDirect3DDevice>(),
-            DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
-        auto session = pool.CreateCaptureSession(item);
+        pool = Direct3D11CaptureFramePool::CreateFreeThreaded(inspectable.as<IDirect3DDevice>(),
+            DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, size);
+        session = pool.CreateCaptureSession(item);
         session.IsCursorCaptureEnabled(false);
         session.StartCapture();
-        Direct3D11CaptureFrame frame{nullptr};
-        const auto start = GetTickCount64();
-        while (!(frame = pool.TryGetNextFrame()) && GetTickCount64()-start < 1200) Sleep(2);
-        if (!frame || frame.ContentSize().Width != size.Width || frame.ContentSize().Height != size.Height) {
-            session.Close(); pool.Close(); return 4;
+    }
+
+    ~WindowStream() {
+        try { session.Close(); } catch (...) {}
+        try { pool.Close(); } catch (...) {}
+    }
+
+    int read(BYTE* pixels, bool wait) {
+        if (!pixels || !valid()) return 1;
+        auto frame = pool.TryGetNextFrame();
+        if (wait) {
+            const auto start = GetTickCount64();
+            while (!frame && GetTickCount64()-start < 1200) {
+                Sleep(2);
+                frame = pool.TryGetNextFrame();
+            }
         }
+        if (!frame) return 4;
+        // Drain stale frames after an encoder stall. Keep the latest complete image.
+        for (int i=0; i<2; ++i) {
+            auto newer = pool.TryGetNextFrame();
+            if (!newer) break;
+            frame = std::move(newer);
+        }
+        if (frame.ContentSize().Width != size.Width || frame.ContentSize().Height != size.Height)
+            return 3;
         auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         com_ptr<ID3D11Texture2D> surface;
         check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D),surface.put_void()));
@@ -62,8 +100,7 @@ extern "C" __declspec(dllexport) int magister_capture_window(
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = desc.MiscFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        com_ptr<ID3D11Texture2D> stage;
-        check_hresult(device->CreateTexture2D(&desc,nullptr,stage.put()));
+        if (!stage) check_hresult(device->CreateTexture2D(&desc,nullptr,stage.put()));
         context->CopyResource(stage.get(),surface.get());
         D3D11_MAPPED_SUBRESOURCE map{};
         check_hresult(context->Map(stage.get(),0,D3D11_MAP_READ,0,&map));
@@ -72,7 +109,43 @@ extern "C" __declspec(dllexport) int magister_capture_window(
             std::memcpy(pixels+4*offset,static_cast<unsigned char*>(map.pData)+y*map.RowPitch,4*size.Width);
         }
         context->Unmap(stage.get(),0);
-        frame.Close(); session.Close(); pool.Close();
-        return 0;
-    } catch (...) { return 6; }
+        return valid() ? 0 : 1;
+    }
+};
+
+extern "C" __declspec(dllexport) int magister_capture_window(
+    HWND hwnd, DWORD pid, int width, int height, BYTE* pixels) noexcept {
+    try { return WindowStream(hwnd, pid, width, height).read(pixels, true); }
+    catch (...) { return 6; }
+}
+
+extern "C" __declspec(dllexport) WindowStream* magister_video_open(
+    HWND hwnd, DWORD pid, int width, int height) noexcept {
+    try { return new WindowStream(hwnd, pid, width, height); }
+    catch (...) { return nullptr; }
+}
+
+extern "C" __declspec(dllexport) int magister_video_read(WindowStream* stream, BYTE* pixels, int wait) noexcept {
+    try { return stream->read(pixels, wait != 0); }
+    catch (...) { return 6; }
+}
+
+extern "C" __declspec(dllexport) void magister_video_close(WindowStream* stream) noexcept {
+    delete stream;
+}
+
+extern "C" __declspec(dllexport) HRESULT magister_audio_start(WindowStream* stream) noexcept {
+    try {
+        if (!stream->valid()) return E_ACCESSDENIED;
+        stream->audio.open(stream->pid);
+        if (!stream->valid()) return E_ACCESSDENIED;
+        stream->audio.start();
+        return S_OK;
+    } catch (...) { return to_hresult(); }
+}
+
+extern "C" __declspec(dllexport) int magister_audio_read(
+    WindowStream* stream, BYTE* buffer, UINT32 capacity, INT64* offset) noexcept {
+    try { return static_cast<int>(stream->audio.packet(buffer, capacity, offset)); }
+    catch (...) { return -1; }
 }

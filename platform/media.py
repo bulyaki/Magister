@@ -1,4 +1,5 @@
 """Operator-scoped window PNGs and H.264 recordings. App audio requires a separate grant."""
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -43,8 +44,8 @@ def _publish(grant, stage, dest):
     return size
 
 
-def _frame(grant, target):
-    from worker import mask_surface, walk
+def _capture_tree(grant, target):
+    from worker import walk
     if sys.platform == 'darwin':
         native, _ = live.mac_capture_tree(grant, target)
     else:
@@ -58,6 +59,12 @@ def _frame(grant, target):
             raise RuntimeError('CAPTURE_DENIED')
         grant.check()
         live.check(target)
+    return native
+
+
+def _frame(grant, target):
+    from worker import mask_surface
+    native = _capture_tree(grant, target)
     image, _ = live.capture(target, native)
     grant.check()
     if grant.masks:
@@ -218,22 +225,40 @@ class _Controls:
             self.done.set()
 
 
+@contextmanager
+def _writer(encoder, stage, width, height, fps, pixel_format='rgb24'):
+    cmd = [encoder, '-nostdin', '-v', 'error', '-n', '-f', 'rawvideo', '-pix_fmt', pixel_format,
+           '-s', f'{width}x{height}', '-framerate', str(fps), '-i', 'pipe:0', '-an',
+           '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
+           '-threads', '2', '-preset', 'ultrafast', '-crf', '18', '-movflags', '+faststart', str(stage)]
+    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    try:
+        yield process.stdin
+        process.stdin.close()
+        if process.wait(timeout=5):
+            raise RuntimeError('ENCODER_FAILED')
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if not process.stdin.closed:
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+
+
 def _encode(control, grant, target, dest, stage, fps, encoder):
     before = time.monotonic()
     image = _frame(grant, target)
     latency = time.monotonic()-before
     width, height = image.size
-    cmd = [encoder, '-nostdin', '-v', 'error', '-n', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
-           '-s', f'{width}x{height}', '-framerate', str(fps), '-i', 'pipe:0', '-an',
-           '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
-           '-threads', '2', '-preset', 'ultrafast', '-crf', '18', '-movflags', '+faststart', str(stage)]
     video = dict(name=dest.name, width=width+(width % 2), height=height+(height % 2), fps=fps)
-    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
-    try:
+    with _writer(encoder, stage, width, height, fps) as pipe:
         pixels = image.tobytes()
-        process.stdin.write(pixels)
-        process.stdin.flush()
+        pipe.write(pixels)
+        pipe.flush()
         start = time.monotonic()
         frames = samples = 1
         print(json.dumps(dict(video, recording=True)), flush=True)
@@ -257,31 +282,19 @@ def _encode(control, grant, target, dest, stage, fps, encoder):
                 raise RuntimeError('ENCODER_OVERRUN')
             for _ in range(frames, due):
                 position = control.position(start+frames/fps)
-                process.stdin.write(_video_pixels(image, position, grant.masks))
+                pipe.write(_video_pixels(image, position, grant.masks))
                 frames += 1
             if finished:
                 break
             image = fresh
             position = control.position(start+frames/fps)
-            process.stdin.write(_video_pixels(image, position, grant.masks))
+            pipe.write(_video_pixels(image, position, grant.masks))
             samples += 1
             frames += 1
-        process.stdin.close()
-        if process.wait(timeout=5):
-            raise RuntimeError('ENCODER_FAILED')
-        live.check(target)
-        size = _publish(grant, stage, dest)
-        return dict(video, recording=False, frames=frames, samples=samples,
-                    durationMs=round(1000*frames/fps), bytes=size)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        if not process.stdin.closed:
-            try:
-                process.stdin.close()
-            except BrokenPipeError:
-                pass
+    live.check(target)
+    size = _publish(grant, stage, dest)
+    return dict(video, recording=False, frames=frames, samples=samples,
+                durationMs=round(1000*frames/fps), bytes=size)
 
 
 def _check_mac_recording(grant, target, expected_size=None):
@@ -337,11 +350,15 @@ def _record():
         raise RuntimeError('GRANT_REVOKED')
     dest = _destination(grant, request['name'], '.mp4')
     encoder = shutil.which(os.environ.get('MAGISTER_FFMPEG', 'ffmpeg'))
-    if not encoder and not grant.app_audio:
+    if not encoder and not (sys.platform == 'darwin' and grant.app_audio):
         raise RuntimeError('FFMPEG_UNAVAILABLE')
     target = platform_api().Target(dict(pid=grant.pid, mode='native',
                                         liveCapture=True, handle=grant.window))
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        if sys.platform == 'win32' and not grant.masks and (
+                grant.app_audio or os.environ.get('MAGISTER_WINDOWS_CAPTURE_DLL')):
+            from windows_record import record
+            return record(control, grant, target, dest, Path(tmp), request['fps'], encoder)
         if grant.app_audio:
             return _record_mac(control, grant, target, dest, Path(tmp)/'take.mp4', request['fps'])
         return _encode(control, grant, target, dest, Path(tmp)/'take.mp4', request['fps'], encoder)

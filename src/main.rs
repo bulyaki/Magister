@@ -56,7 +56,7 @@ enum Cmd {
         /// Permit MP4 recording (silent by default) to the approved output directory.
         #[arg(long, requires = "output")]
         record: bool,
-        /// Include the granted application's audio using ScreenCaptureKit (macOS 15+).
+        /// Include the granted application's audio (macOS 15+ or Windows build 20348+ with capture DLL).
         #[arg(long, requires = "record", conflicts_with = "mask")]
         record_app_audio: bool,
         /// Black out a window-local pixel rectangle before inference. Repeatable.

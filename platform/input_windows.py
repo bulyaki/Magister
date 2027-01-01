@@ -47,9 +47,8 @@ def _packed(x, y):
     return (x & 0xffff) | ((y & 0xffff) << 16)
 
 
-def _mouse(session, point, msg, *, held=None, expected=None, delta=0, parent=False):
+def _coordinates(session, point, held=None, expected=None, parent=False, scroll=False):
     check_path(session, point, point)
-    _guard(session, held)
     x, y = point
     dx, dy, _, _, dpi = session.target.captured_scope
     screen = wt.POINT(dx+x, dy+y)
@@ -67,19 +66,53 @@ def _mouse(session, point, msg, *, held=None, expected=None, delta=0, parent=Fal
     rect = wt.RECT()
     if not user.ScreenToClient(h, ct.byref(client)) or not user.GetClientRect(h, ct.byref(rect)):
         raise RuntimeError('TARGET_CHANGED')
-    if not held and not user.PtInRect(ct.byref(rect), client):
+    if (not held or parent) and not user.PtInRect(ct.byref(rect), client):
         raise RuntimeError('POINT_OUT_OF_BOUNDS')
+    return hit, hwnd, _packed(screen.x, screen.y) if scroll else _packed(client.x, client.y)
+
+
+def _mouse(session, point, msg, *, held=None, expected=None, delta=0, parent=False):
+    _guard(session, held)
+    hit, hwnd, packed = _coordinates(session, point, held, expected, parent, bool(delta))
     if delta:
-        _post(hwnd, msg, (delta*120 & 0xffff) << 16, _packed(screen.x, screen.y))
+        _post(hwnd, msg, (delta*120 & 0xffff) << 16, packed)
     else:
         left = msg == 0x201 or (held is not None and msg == 0x200)
-        _post(hwnd, msg, int(left), _packed(client.x, client.y))
+        _post(hwnd, msg, int(left), packed)
+    x, y = point
     session.virtual_pointer = point
     if session.media is not None:
         session.media.pointer(x, y)
     # The down event must recheck the physical hit from the initial move,
     # even when the recipient of both messages is its top-level ancestor.
     return hit if msg == 0x200 and not held else hwnd
+
+
+def _orbit(session, step):
+    # A viewport that polls physical button state can lose a directed hold.
+    # Deliver each delta as a complete gesture. Only suitable for relative
+    # camera controls, never for drag-and-drop or selection.
+    window = session.grant.window
+    previous = step['point']
+    check_path(session, previous, step['to'])
+    for point in motion(previous, step['to'], step.get('durationMs', 300)):
+        if tuple(previous) == tuple(point):
+            continue
+        _guard(session, window)
+        _, _, start = _coordinates(session, previous, parent=True)
+        _, _, end = _coordinates(session, point, parent=True)
+        try:
+            _post(window, 0x201, 1, start)
+            _post(window, 0x200, 1, end)
+            _post(window, 0x202, 0, end)
+        except Exception:
+            if _owned(session, window):
+                _post(window, 0x1f)
+            raise
+        previous = session.virtual_pointer = point
+        if session.media is not None:
+            session.media.pointer(*point)
+    return dict(op='drag', dispatched=True, method='parent-orbit')
 
 
 def _keyboard(session, step):
@@ -149,6 +182,8 @@ def execute(session, step):
         parent = op == 'drag' and os.getenv('MAGISTER_WINDOWS_PARENT_DRAG') == '1'
         for pos in motion(start, point, duration):
             hit = _mouse(session, pos, 0x200, parent=parent)  # WM_MOUSEMOVE
+        if parent and os.getenv('MAGISTER_WINDOWS_ORBIT') == '1':
+            return _orbit(session, step)
         if op == 'click' and _native_click(session, point):
             return dict(op=op, dispatched=True, method='uia')
         if op == 'scroll':
