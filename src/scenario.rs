@@ -53,6 +53,8 @@ pub enum Step {
     },
     RecordStart {
         name: String,
+        /// Output frames per second (default 10). Capture may hold static frames.
+        #[schemars(range(min = 1, max = 60))]
         fps: Option<u32>,
     },
     RecordStop {},
@@ -285,7 +287,7 @@ impl Plan<'_> {
             RecordStart { name, .. } | Screenshot { name } => {
                 if let RecordStart { fps, .. } = step {
                     ensure!(!self.recording, "ALREADY_RECORDING");
-                    ensure!((1..=30).contains(&fps.unwrap_or(10)), "INVALID_FPS");
+                    ensure!((1..=60).contains(&fps.unwrap_or(10)), "INVALID_FPS");
                     check_media_name(name, ".mp4")?;
                     self.recording = true;
                 } else {

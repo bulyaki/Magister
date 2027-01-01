@@ -96,7 +96,7 @@ def launch(run, source, record):
             '--pointer', '--output', str(run/'frames'), '--ttl', '600',
             *(['--record', '--record-app-audio'] if record else []))
         try:
-            yield
+            yield proc
         finally:
             cli('revoke', '--app', ALIAS)
     finally:
@@ -341,7 +341,7 @@ def main():
             recorder = Client()
             try:
                 sid = recorder.call('open', app=ALIAS)['session']
-                recorder.call('record_start', session=sid, name='Performance.mp4', fps=30)
+                recorder.call('record_start', session=sid, name='Performance.mp4', fps=60)
                 tour.perform(args.one_rotation)
                 movie = recorder.call('record_stop', session=sid)
                 (run/'movie.json').write_text(json.dumps(movie, indent=2))

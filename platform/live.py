@@ -148,7 +148,9 @@ def mac_capture_tree(grant, target, *, pinned=True):
         if any(n.get('sensitive') for n in walk(roots)):
             raise RuntimeError('CAPTURE_REDACTED')
         problems = set(issues) - {'polling'}
-        if problems and problems <= {'ax_partial', 'ax_duplicate_reference'} and len(roots) == 1:
+        busy = not roots and problems == {'ax_busy'}
+        partial = len(roots) == 1 and problems and problems <= {'ax_partial', 'ax_duplicate_reference'}
+        if busy or partial:
             if attempt == 2:
                 raise RuntimeError('INCOMPLETE_CAPTURE_TREE')
             time.sleep(.01 * (attempt + 1))

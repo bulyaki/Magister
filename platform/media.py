@@ -148,7 +148,7 @@ class Media:
             raise RuntimeError('RECORD_DENIED')
         dest = _destination(grant, step.get('name'), '.mp4')
         fps = step.get('fps', 10)
-        if type(fps) is not int or not 1 <= fps <= 30:
+        if type(fps) is not int or not 1 <= fps <= 60:
             raise RuntimeError('INVALID_FPS')
         # Each native provider owns process-global state. Keep the recorder on
         # its own main thread, independent of the inspector and its OCR queue.
@@ -312,32 +312,47 @@ def _record_mac(control, grant, target, dest, stage, fps):
     """Let ScreenCaptureKit synchronise a single window and its owner's audio."""
     import ctypes as ct
     from macos import ax
-    if grant.masks or not grant.app_audio or sys.platform != 'darwin':
+    if grant.masks or not grant.record or sys.platform != 'darwin':
         raise RuntimeError('RECORD_DENIED')
     # ScreenCaptureKit independently validates PID, window and pixel size.
     # No auxiliary still capture is needed to start or publish a movie.
     width, height = _check_mac_recording(grant, target)
-    ax.magister_record_begin.argtypes = [ct.c_uint32, ct.c_char_p, ct.c_int, ct.c_int, ct.c_int]
+    class Stats(ct.Structure):
+        _fields_ = [('frames', ct.c_int64), ('samples', ct.c_int64),
+                    ('sourceFrames', ct.c_int64), ('audioSamples', ct.c_int64),
+                    ('maxGapMs', ct.c_double)]
+
+    stats = Stats()
+    ax.magister_record_begin.argtypes = [ct.c_uint32, ct.c_char_p, ct.c_int, ct.c_int,
+                                         ct.c_int, ct.c_bool]
     ax.magister_record_begin.restype = ct.c_bool
-    ax.magister_record_end.restype = ct.c_double
+    ax.magister_record_alive.restype = ct.c_bool
+    ax.magister_record_end.argtypes = [ct.POINTER(Stats)]
+    ax.magister_record_end.restype = ct.c_bool
     grant.check()
-    if not ax.magister_record_begin(grant.window, os.fsencode(stage), fps, width, height):
+    if not ax.magister_record_begin(grant.window, os.fsencode(stage), fps, width, height, grant.app_audio):
         raise RuntimeError('NATIVE_RECORDING_UNAVAILABLE')
-    meta = dict(name=dest.name, width=width, height=height, fps=fps, appAudio=True)
+    meta = dict(name=dest.name, width=width, height=height, fps=fps, appAudio=grant.app_audio)
     try:
         grant.check()
         print(json.dumps(dict(meta, recording=True)), flush=True)
         while not control.done.wait(.05):
+            if not ax.magister_record_alive():
+                raise RuntimeError('NATIVE_RECORDING_FAILED')
             _check_mac_recording(grant, target, (width, height))
         if control.stop is None:
             raise RuntimeError('RECORDING_ABORTED')
     finally:
-        seconds = ax.magister_record_end()
-    if not math.isfinite(seconds) or seconds <= 0:
+        ok = ax.magister_record_end(ct.byref(stats))
+    if not ok or stats.frames <= 0:
         raise RuntimeError('NATIVE_RECORDING_FAILED')
     _check_mac_recording(grant, target, (width, height))
     size = _publish(grant, stage, dest)
-    return dict(meta, recording=False, durationMs=round(seconds*1000), bytes=size)
+    if grant.app_audio:
+        meta.update(audioSamples=stats.audioSamples, audioSampleRate=48000)
+    return dict(meta, recording=False, durationMs=round(stats.frames*1000/fps), bytes=size,
+                frames=stats.frames, samples=stats.samples, sourceFrames=stats.sourceFrames,
+                heldFrames=stats.frames-stats.samples, maxSourceGapMs=round(stats.maxGapMs, 2))
 
 
 def _record():
@@ -350,7 +365,9 @@ def _record():
         raise RuntimeError('GRANT_REVOKED')
     dest = _destination(grant, request['name'], '.mp4')
     encoder = shutil.which(os.environ.get('MAGISTER_FFMPEG', 'ffmpeg'))
-    if not encoder and not (sys.platform == 'darwin' and grant.app_audio):
+    native_mac = sys.platform == 'darwin' and (grant.app_audio or (
+        request['fps'] > 30 and not grant.masks))
+    if not encoder and not native_mac:
         raise RuntimeError('FFMPEG_UNAVAILABLE')
     target = platform_api().Target(dict(pid=grant.pid, mode='native',
                                         liveCapture=True, handle=grant.window))
@@ -359,7 +376,7 @@ def _record():
                 grant.app_audio or os.environ.get('MAGISTER_WINDOWS_CAPTURE_DLL')):
             from windows_record import record
             return record(control, grant, target, dest, Path(tmp), request['fps'], encoder)
-        if grant.app_audio:
+        if native_mac or grant.app_audio:
             return _record_mac(control, grant, target, dest, Path(tmp)/'take.mp4', request['fps'])
         return _encode(control, grant, target, dest, Path(tmp)/'take.mp4', request['fps'], encoder)
 

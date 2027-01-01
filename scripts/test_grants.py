@@ -33,6 +33,16 @@ class RecordingChecks(unittest.TestCase):
         self.assertEqual(self.check(), (200, 100))
         self.target.capture.assert_not_called()
 
+    def test_busy_window_list_needs_a_fresh_complete_tree(self):
+        self.target.native.side_effect = [([], ['ax_busy']), (self.window, [])]
+        self.assertEqual(self.check(), (200, 100))
+        self.target.native.side_effect = [([], ['ax_busy'])]*3
+        with self.assertRaisesRegex(RuntimeError, 'INCOMPLETE_CAPTURE_TREE'):
+            self.check()
+        self.target.native.side_effect = [([], ['ax_busy']), ([], ['ax_permission_missing'])]
+        with self.assertRaisesRegex(RuntimeError, 'CAPTURE_DENIED'):
+            self.check()
+
     def test_incomplete_or_untrusted_never_publishes(self):
         self.target.native.return_value = self.window, ['ax_partial']
         with self.assertRaisesRegex(RuntimeError, 'INCOMPLETE_CAPTURE_TREE'):

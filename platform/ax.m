@@ -226,6 +226,10 @@ const void *magister_read(size_t *length, bool partial) {
             BOOL pending = status == kAXErrorCannotComplete || status == kAXErrorNoValue ||
                            (!status && [wins isKindOfClass:NSArray.class] && !wins.count);
             NSTimeInterval remaining = deadline - NSProcessInfo.processInfo.systemUptime;
+            // A busy application may briefly miss the 400 ms AX deadline.
+            // Identify that case without conflating it with revoked trust.
+            if (!opening && status == kAXErrorCannotComplete)
+                return serialize(@{@"issues":@[@"ax_busy"],@"roots":@[]}, length);
             if (!opening || !pending || retries >= 40 || remaining <= 0 || (!retries && !justLaunched()))
                 return serialize(@{@"issues":@[@"ax_windows_unavailable"],@"roots":@[]}, length);
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, MIN(0.05, remaining), true);
@@ -381,98 +385,4 @@ const void *magister_capture(CGWindowID handle, Surface *out) {
     }
 }
 
-// Native recording is opt-in, runs in the dedicated recorder process and
-// never uses a display filter. The operator grants audio for the owning app.
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-#import <AVFoundation/AVFoundation.h>
-API_AVAILABLE(macos(15.0))
-@interface MagisterRecording : NSObject <SCRecordingOutputDelegate, SCStreamDelegate>
-@property(atomic) BOOL failed;
-@property(atomic) BOOL started;
-@property(atomic) BOOL finished;
-@property(nonatomic,strong) SCStream *stream;
-@property(nonatomic,strong) SCRecordingOutput *output;
-@end
-
-@implementation MagisterRecording
-- (void)recordingOutputDidStartRecording:(SCRecordingOutput *)output { self.started = YES; }
-- (void)recordingOutputDidFinishRecording:(SCRecordingOutput *)output { self.finished = YES; }
-- (void)recordingOutput:(SCRecordingOutput *)output didFailWithError:(NSError *)error { self.failed = YES; }
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { self.failed = YES; }
-@end
-
-static MagisterRecording *take API_AVAILABLE(macos(15.0));
-
-static BOOL awaitRecording(BOOL starting) API_AVAILABLE(macos(15.0)) {
-    NSTimeInterval until = NSProcessInfo.processInfo.systemUptime + 5;
-    while (take && !take.failed && NSProcessInfo.processInfo.systemUptime < until) {
-        if (starting ? take.started : take.finished) return YES;
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .01, false);
-    }
-    return NO;
-}
-#endif
-
-bool magister_record_begin(CGWindowID handle, const char *path, int fps, int width, int height) {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    @autoreleasepool {
-        if (@available(macOS 15.0, *)) {
-            if (take || !path || !handle || !magister_alive() || !CGPreflightScreenCaptureAccess()
-                    || fps < 1 || fps > 30) return false;
-            magister_prepare(handle);
-            if (!pending || requested != handle || !awaitCapture(pending)) return false;
-            pending = nil;
-            SCWindow *window = selected;
-            selected = nil;
-            if (!window || !magister_alive() || window.windowID != handle ||
-                window.owningApplication.processID != target.processIdentifier) return false;
-            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-            if (lround(window.frame.size.width*filter.pointPixelScale) != width ||
-                lround(window.frame.size.height*filter.pointPixelScale) != height) return false;
-            SCStreamConfiguration *config = [SCStreamConfiguration new];
-            config.width = width;
-            config.height = height;
-            config.showsCursor = NO;
-            config.includeChildWindows = NO;
-            config.ignoreShadowsSingleWindow = YES;
-            config.minimumFrameInterval = CMTimeMake(1, fps);
-            config.capturesAudio = YES;
-            config.captureMicrophone = NO;
-            config.sampleRate = 48000;
-            config.channelCount = 2;
-            SCRecordingOutputConfiguration *file = [SCRecordingOutputConfiguration new];
-            file.outputURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-            file.outputFileType = AVFileTypeMPEG4;
-            file.videoCodecType = AVVideoCodecTypeH264;
-            take = [MagisterRecording new];
-            take.output = [[SCRecordingOutput alloc] initWithConfiguration:file delegate:take];
-            take.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:take];
-            NSError *error = nil;
-            if (![take.stream addRecordingOutput:take.output error:&error]) return false;
-            [take.stream startCaptureWithCompletionHandler:^(NSError *err) {
-                if (err) take.failed = YES;
-            }];
-            return awaitRecording(YES);
-        }
-    }
-#endif
-    return false;
-}
-
-double magister_record_end(void) {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    @autoreleasepool {
-        if (@available(macOS 15.0, *)) {
-            if (!take) return 0;
-            [take.stream stopCaptureWithCompletionHandler:^(NSError *err) {
-                if (err) take.failed = YES;
-            }];
-            BOOL ok = awaitRecording(NO);
-            double duration = ok ? CMTimeGetSeconds(take.output.recordedDuration) : 0;
-            take = nil;
-            return duration;
-        }
-    }
-#endif
-    return 0;
-}
+#include "record_mac.h"

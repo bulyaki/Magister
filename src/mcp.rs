@@ -70,6 +70,8 @@ struct Screenshot {
 struct Record {
     session: String,
     name: String,
+    /// Output frames per second (default 10). Capture may hold static frames.
+    #[schemars(range(min = 1, max = 60))]
     fps: Option<u32>,
 }
 #[derive(Clone)]

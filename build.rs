@@ -2,6 +2,7 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=platform/ax.m");
+    println!("cargo:rerun-if-changed=platform/record_mac.h");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     if os != "linux" && os != "macos" {
         return;
@@ -60,6 +61,8 @@ fn main() {
             "CoreMedia",
             "-framework",
             "AVFoundation",
+            "-framework",
+            "CoreVideo",
             "platform/ax.m",
             "-o",
         ])
